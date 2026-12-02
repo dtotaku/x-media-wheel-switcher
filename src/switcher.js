@@ -7,6 +7,24 @@ import {
   createEdgeGate,
 } from './core.js';
 
+// Cross-world singleton guard: prevents double-firing if both Userscript and Extension
+// are enabled simultaneously, or if an unpacked Extension is reloaded on an open tab.
+const INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+if (document.documentElement) {
+  document.documentElement.dataset.xWheelSwitcherInstance = INSTANCE_ID;
+}
+
+function isActiveInstance() {
+  if (
+    document.documentElement &&
+    document.documentElement.dataset.xWheelSwitcherInstance !== INSTANCE_ID
+  ) {
+    hideHint();
+    return false;
+  }
+  return true;
+}
+
 // ==================== Configuration ====================
 const CONFIG = {
   enabled: true,
@@ -806,7 +824,7 @@ function scrollInlineToIndex(ctx, scroller, cards, dir, nextIndex, target) {
     const targetEl = cards[nextIndex].el;
     const snapAlign = window.getComputedStyle(targetEl).scrollSnapAlign || '';
     if (snapAlign.includes('center')) {
-      const anchorRect = (ctx.mediaBox || scroller).getBoundingClientRect();
+      const anchorRect = scroller.getBoundingClientRect();
       const anchorCenterX = anchorRect.left + anchorRect.width / 2;
       const cardRect = targetEl.getBoundingClientRect();
       const cardCenterX = cardRect.left + cardRect.width / 2;
@@ -952,13 +970,17 @@ function enqueueInlineButtonSteps(ctx, dir, steps, target) {
 }
 
 function getLightboxMainMedia(dialog) {
-  const els = dialog.querySelectorAll('img, video');
+  const els = dialog.querySelectorAll('img, video, [style*="background-image"]');
   let best = null;
   let bestArea = 0;
   for (const el of els) {
     if (el.closest('section, [data-testid="primaryColumn"]')) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 100 || r.height < 100) continue;
+    if (el.tagName !== 'IMG' && el.tagName !== 'VIDEO') {
+      const bg = el.style?.backgroundImage || '';
+      if (!bg || bg === 'none') continue;
+    }
     const visW = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
     const visH = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
     const area = visW * visH;
@@ -970,11 +992,32 @@ function getLightboxMainMedia(dialog) {
   return best;
 }
 
+function getLightboxActiveSlide(dialog) {
+  const items = dialog.querySelectorAll('[role="listitem"]');
+  let best = null;
+  let bestArea = 0;
+  for (const item of items) {
+    if (item.closest('section, [data-testid="primaryColumn"]')) continue;
+    const r = item.getBoundingClientRect();
+    if (r.width < 150 || r.height < 150) continue;
+    const visW = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+    const visH = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+    const area = visW * visH;
+    if (area > bestArea) {
+      bestArea = area;
+      best = item;
+    }
+  }
+  return best;
+}
+
 function snapshotLightboxState(dialog) {
   const media = getLightboxMainMedia(dialog);
-  const src = media ? media.currentSrc || media.src || '' : '';
-  const left = media ? media.getBoundingClientRect().left : 0;
-  return { path: location.pathname, media, src, left };
+  const slide = getLightboxActiveSlide(dialog);
+  const src = media ? media.currentSrc || media.src || media.style?.backgroundImage || '' : '';
+  const trackEl = slide || media;
+  const left = trackEl ? trackEl.getBoundingClientRect().left : 0;
+  return { path: location.pathname, media, slide, src, left };
 }
 
 function enqueueLightboxSteps(ctx, dir, steps) {
@@ -988,10 +1031,10 @@ function enqueueLightboxSteps(ctx, dir, steps) {
 
   if (clickQueue.busy) return;
 
-  const MAX_RETRIES = 2;
-  const RETRY_INTERVAL_MS = 140;
-  const MIN_SETTLE_MS = 45;
+  const RETRY_INTERVAL_MS = 220;
+  const MIN_SETTLE_MS = 50;
   const MAX_SETTLE_MS = 280;
+  let completedSteps = 0;
 
   function runStep() {
     if (clickQueue.remaining <= 0 || !ctx.root.isConnected) {
@@ -1007,7 +1050,9 @@ function enqueueLightboxSteps(ctx, dir, steps) {
     }
 
     const before = snapshotLightboxState(ctx.root);
+    const allowRetry = completedSteps > 0;
     clickQueue.busy = true;
+    clickQueue.remaining -= 1;
     targetBtn.click();
     lastSwitchAt = Date.now();
     if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, dir);
@@ -1025,11 +1070,12 @@ function enqueueLightboxSteps(ctx, dir, steps) {
 
       const cur = snapshotLightboxState(ctx.root);
       const pathChanged = cur.path !== before.path;
+      const slideChanged = Boolean(cur.slide && before.slide && cur.slide !== before.slide);
       const mediaChanged =
         (cur.src && cur.src !== before.src) ||
         (cur.media && before.media && cur.media !== before.media) ||
         Math.abs(cur.left - before.left) > 15;
-      const advanced = pathChanged || mediaChanged;
+      const advanced = pathChanged || slideChanged || mediaChanged;
 
       if (advanced) {
         if (!advancedAt) {
@@ -1050,9 +1096,9 @@ function enqueueLightboxSteps(ctx, dir, steps) {
           (stableFrames >= 2 && sinceAdvance >= MIN_SETTLE_MS) || sinceAdvance >= MAX_SETTLE_MS;
 
         if (settled) {
+          completedSteps += 1;
           clickQueue.busy = false;
           clickQueue.rafId = 0;
-          clickQueue.remaining -= 1;
           lastSwitchAt = Date.now();
           if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, 0);
           if (clickQueue.remaining > 0) {
@@ -1063,7 +1109,9 @@ function enqueueLightboxSteps(ctx, dir, steps) {
           return;
         }
       } else if (now - attemptStart >= RETRY_INTERVAL_MS) {
-        if (retries < MAX_RETRIES) {
+        // Never auto-retry the first click of a gesture (prevents false double-jumps on slow
+        // transitions); only retry a rapid follow-up step that was dropped mid-burst.
+        if (allowRetry && retries < 1) {
           const freshBtns = findNavButtons(ctx.root, true);
           const retryBtn = dir > 0 ? freshBtns.nextBtn : freshBtns.prevBtn;
           if (!retryBtn) {
@@ -1077,7 +1125,15 @@ function enqueueLightboxSteps(ctx, dir, steps) {
           retryBtn.click();
           lastSwitchAt = Date.now();
         } else {
-          clearClickQueue();
+          completedSteps += 1;
+          clickQueue.busy = false;
+          clickQueue.rafId = 0;
+          if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, 0);
+          if (clickQueue.remaining > 0) {
+            runStep();
+          } else {
+            clearClickQueue();
+          }
           return;
         }
       }
@@ -1141,6 +1197,7 @@ function executeSteps(ctx, dir, steps, target) {
 window.addEventListener(
   'scroll',
   () => {
+    if (!isActiveInstance()) return;
     if (window.scrollY !== lastScrollY) {
       lastScrollY = window.scrollY;
       feedLatch.markPageScroll(Date.now());
@@ -1164,6 +1221,7 @@ if (SUPPORTS_SCROLLEND) {
   window.addEventListener(
     'scrollend',
     () => {
+      if (!isActiveInstance()) return;
       feedLatch.markScrollEnd();
     },
     { passive: true }
@@ -1173,6 +1231,7 @@ if (SUPPORTS_SCROLLEND) {
 document.addEventListener(
   'scroll',
   (e) => {
+    if (!isActiveInstance()) return;
     if (
       !CONFIG.enabled ||
       CONFIG.hintStyle === 'none' ||
@@ -1195,11 +1254,26 @@ document.addEventListener(
   { passive: true, capture: true }
 );
 
-window.addEventListener('resize', scheduleHintSync, { passive: true });
-window.addEventListener('blur', hideHint, { passive: true });
+window.addEventListener(
+  'resize',
+  () => {
+    if (!isActiveInstance()) return;
+    scheduleHintSync();
+  },
+  { passive: true }
+);
+window.addEventListener(
+  'blur',
+  () => {
+    if (!isActiveInstance()) return;
+    hideHint();
+  },
+  { passive: true }
+);
 document.addEventListener(
   'visibilitychange',
   () => {
+    if (!isActiveInstance()) return;
     if (document.hidden) hideHint();
   },
   { passive: true }
@@ -1208,6 +1282,7 @@ document.addEventListener(
 window.addEventListener(
   'pointermove',
   (e) => {
+    if (!isActiveInstance()) return;
     if (!CONFIG.enabled || CONFIG.hintStyle === 'none') return;
     if (
       !CONFIG.enablePureWheelInline &&
@@ -1296,6 +1371,7 @@ window.addEventListener(
 window.addEventListener(
   'wheel',
   (e) => {
+    if (!isActiveInstance()) return;
     if (!CONFIG.enabled) return;
 
     const now = Date.now();
@@ -1356,6 +1432,7 @@ window.addEventListener(
         }
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         return;
       }
     }
@@ -1363,6 +1440,7 @@ window.addEventListener(
     feedLatch.release();
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
 
     if (clickQueue.root === ctx.root && clickQueue.dir !== 0 && clickQueue.dir !== dir) {
       clearClickQueue();

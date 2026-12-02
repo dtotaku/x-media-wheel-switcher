@@ -96,6 +96,7 @@ export function createGestureTracker({ getFirstDelta, getExtraDelta }) {
   const state = {
     dir: 0,
     lastAt: 0,
+    lastSampleAt: 0,
     accum: 0,
     emittedSteps: 0,
     isSmooth: false,
@@ -116,26 +117,27 @@ export function createGestureTracker({ getFirstDelta, getExtraDelta }) {
     return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   }
 
-  function resolveDiscreteUnit(absDelta, dt) {
-    const clamped = Math.max(80, Math.min(260, absDelta));
-    if (dt > 5000) {
+  function resolveDiscreteUnit(absDelta, now, isNewGesture) {
+    const clamped = Math.max(80, Math.min(600, absDelta));
+    const sampleGap = now - state.lastSampleAt;
+
+    // Re-seed rolling baseline only after prolonged idle (e.g., switching mouse or OS settings),
+    // NOT after every feed scroll reset().
+    if (state.discreteSamples.length === 0 || (state.lastSampleAt > 0 && sampleGap > 30000)) {
       state.discreteSamples = [clamped];
+      state.lastSampleAt = now;
       return clamped;
     }
 
     const samples = state.discreteSamples;
-    if (samples.length === 0) {
-      samples.push(clamped);
-      return clamped;
-    }
-
     const currentMedian = medianOf(samples);
     const isPlausibleSingleNotch =
-      absDelta <= currentMedian * 1.65 || (samples.length < 3 && dt > 220 && absDelta <= 260);
+      absDelta <= currentMedian * 1.65 || (isNewGesture && absDelta <= 600 && samples.length < 3);
 
     if (isPlausibleSingleNotch) {
       samples.push(clamped);
       if (samples.length > 5) samples.shift();
+      state.lastSampleAt = now;
     }
 
     return medianOf(samples);
@@ -144,8 +146,9 @@ export function createGestureTracker({ getFirstDelta, getExtraDelta }) {
   function computeSteps(normDelta, dir, now) {
     const absDelta = Math.abs(normDelta);
     const dt = now - state.lastAt;
+    const isNewGesture = dt > 220 || state.dir !== dir;
 
-    if (dt > 220 || state.dir !== dir) {
+    if (isNewGesture) {
       state.dir = dir;
       state.accum = 0;
       state.emittedSteps = 0;
@@ -156,8 +159,18 @@ export function createGestureTracker({ getFirstDelta, getExtraDelta }) {
     state.lastAt = now;
 
     if (!state.isSmooth) {
-      const unit = resolveDiscreteUnit(absDelta, dt);
-      const steps = absDelta <= unit * 1.65 ? 1 : Math.min(4, Math.round(absDelta / unit));
+      const unit = resolveDiscreteUnit(absDelta, now, isNewGesture);
+      // The first discrete tick of a fresh gesture is a single notch unless clearly an extreme
+      // multi-notch flick against an established 3+ sample baseline.
+      let steps;
+      if (isNewGesture) {
+        steps =
+          state.discreteSamples.length >= 3 && absDelta > unit * 2.4
+            ? Math.min(4, Math.round(absDelta / unit))
+            : 1;
+      } else {
+        steps = absDelta <= unit * 1.65 ? 1 : Math.min(4, Math.round(absDelta / unit));
+      }
       state.emittedSteps += steps;
       return steps;
     }

@@ -62,9 +62,26 @@ test('gesture tracker: discrete notched mouse single notch always steps 1 and re
   assert.equal(tracker.computeSteps(200, 1, 2580), 2);
   assert.equal(tracker.computeSteps(300, 1, 2650), 3);
 
-  // Switching to a 200px/notch mouse after idle pause (>5s) adapts baseline upward cleanly
-  assert.equal(tracker.computeSteps(200, 1, 9000), 1);
-  assert.equal(tracker.computeSteps(200, 1, 9300), 1);
+  // Switching to a 200px/notch mouse after prolonged idle (>30s) adapts baseline upward cleanly
+  assert.equal(tracker.computeSteps(200, 1, 35000), 1);
+  assert.equal(tracker.computeSteps(200, 1, 35300), 1);
+});
+
+test('gesture tracker: high-scroll-lines mouse (>260px/notch) and post-reset gentle roll strictly step 1', () => {
+  const tracker = createGestureTracker({
+    getFirstDelta: () => 85,
+    getExtraDelta: () => 240,
+  });
+
+  // High Windows "lines per notch" mouse sending 480px per single gentle notch
+  assert.equal(tracker.computeSteps(480, 1, 1000), 1);
+  assert.equal(tracker.computeSteps(480, 1, 1600), 1);
+  assert.equal(tracker.computeSteps(480, 1, 2200), 1);
+
+  // Feed scroll calls reset() — learned baseline must survive, and next gentle notch still steps 1
+  tracker.reset();
+  assert.equal(tracker.computeSteps(480, 1, 4000), 1);
+  assert.equal(tracker.state.discreteSamples.length, 4);
 });
 
 test('gesture tracker: smooth wheel / trackpad uses asymmetric curve (1st fast, extra +240px)', () => {

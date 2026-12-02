@@ -2,7 +2,7 @@
 
 # X Media Wheel Switcher
 
-![Version](https://img.shields.io/badge/version-1.0.1-1d9bf0)
+![Version](https://img.shields.io/badge/version-1.0.2-1d9bf0)
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![Latest Release](https://img.shields.io/github/v/release/dtotaku/x-media-wheel-switcher?label=release&color=1d9bf0)](https://github.com/dtotaku/x-media-wheel-switcher/releases/latest)
 
