@@ -41,5 +41,6 @@ jobs:
           gh release create "${TAG}" \
             "x-media-wheel-switcher-extension-${TAG}.zip" \
             "x-media-wheel-switcher.user.js" \
+            --latest \
             --title "X Media Wheel Switcher ${TAG}" \
             --notes-file release_notes.md
