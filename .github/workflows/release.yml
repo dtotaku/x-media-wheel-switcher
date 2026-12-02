@@ -59,16 +59,27 @@ jobs:
           - **Chrome / Edge 扩展插件**：下载 \`x-media-wheel-switcher-extension-${TAG}.zip\` 解压，在 \`chrome://extensions/\` 或 \`edge://extensions/\` 开启**开发者模式**，点击**加载已解压的扩展程序**并选择解压后的文件夹即可。
           - **油猴脚本**：下载 \`x-media-wheel-switcher.user.js\` 导入，或点击 [一键安装链接](https://raw.githubusercontent.com/dtotaku/x-media-wheel-switcher/main/x-media-wheel-switcher.user.js)。
           EOF
-          ASSETS=(
-            "x-media-wheel-switcher-extension-${TAG}.zip"
-            "x-media-wheel-switcher.user.js"
-          )
-          if [ -f "docs/demo.gif" ]; then
-            cp "docs/demo.gif" "demo.gif"
-            ASSETS+=("demo.gif")
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "x-media-wheel-switcher-extension-${TAG}.zip" \
+              "x-media-wheel-switcher.user.js" \
+              --clobber
+            if [ -f "docs/demo.gif" ]; then
+              cp "docs/demo.gif" "demo.gif"
+              gh release upload "${TAG}" "demo.gif" --clobber
+            fi
+          else
+            ASSETS=(
+              "x-media-wheel-switcher-extension-${TAG}.zip"
+              "x-media-wheel-switcher.user.js"
+            )
+            if [ -f "docs/demo.gif" ]; then
+              cp "docs/demo.gif" "demo.gif"
+              ASSETS+=("demo.gif")
+            fi
+            gh release create "${TAG}" \
+              "${ASSETS[@]}" \
+              --latest \
+              --title "X Media Wheel Switcher ${TAG}" \
+              --notes-file release_notes.md
           fi
-          gh release create "${TAG}" \
-            "${ASSETS[@]}" \
-            --latest \
-            --title "X Media Wheel Switcher ${TAG}" \
-            --notes-file release_notes.md

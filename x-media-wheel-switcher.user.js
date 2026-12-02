@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Media Wheel Switcher
 // @namespace    https://github.com/dtotaku/x-media-wheel-switcher
-// @version      1.0.0
+// @version      1.0.1
 // @description  Switch multi-image posts and photo lightboxes on X (Twitter) with the mouse wheel — featuring feed momentum lock, amplitude-based stepping, double-scroll edge release, and zero-obstruction border feedback.
 // @author       dtotaku
 // @homepageURL  https://github.com/dtotaku/x-media-wheel-switcher
