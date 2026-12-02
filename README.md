@@ -11,7 +11,7 @@
 Switch multi-image posts and photo lightboxes on **X (Twitter)** with the mouse wheel, without interfering with normal timeline scrolling.
 
 <p>
-  <img src="docs/demo.gif" alt="X Media Wheel Switcher Demo" width="760" />
+  <img src="https://github.com/dtotaku/x-media-wheel-switcher/releases/download/v1.0.1/demo.gif" alt="X Media Wheel Switcher Demo" width="760" />
 </p>
 
 </div>
