@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an enhancement or interaction improvement.
+title: '[Feature]: '
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Describe the behavior you would like and why it helps.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Context or Alternatives
+      description: Optional screenshots, settings ideas, or edge cases to consider.

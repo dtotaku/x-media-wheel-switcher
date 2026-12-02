@@ -8,12 +8,38 @@ const CHECK_ONLY = process.argv.includes('--check');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
-const coreSource = fs.readFileSync(path.join(ROOT, 'src/switcher.js'), 'utf8').replace(/\r\n/g, '\n');
 
-if (coreSource.includes('\uFFFD') || !coreSource.includes('上一') || !coreSource.includes('下一')) {
-  console.error('[build] UTF-8 integrity check failed on src/switcher.js');
+const coreRaw = fs.readFileSync(path.join(ROOT, 'src/core.js'), 'utf8').replace(/\r\n/g, '\n');
+const switcherRaw = fs
+  .readFileSync(path.join(ROOT, 'src/switcher.js'), 'utf8')
+  .replace(/\r\n/g, '\n');
+
+if (
+  coreRaw.includes('\uFFFD') ||
+  switcherRaw.includes('\uFFFD') ||
+  !coreRaw.includes('上一') ||
+  !coreRaw.includes('下一')
+) {
+  console.error('[build] UTF-8 integrity check failed on src/core.js or src/switcher.js');
   process.exit(1);
 }
+
+const coreBody = coreRaw.replace(/^export\s+(?=(?:const|let|var|function|class)\b)/gm, '').trim();
+const importRe = /^import\s+\{[\s\S]*?\}\s+from\s+['"]\.\/core\.js['"];?\n+/m;
+if (!importRe.test(switcherRaw)) {
+  console.error('[build] Expected ./core.js import in src/switcher.js');
+  process.exit(1);
+}
+const switcherBody = switcherRaw.replace(importRe, '').trim();
+
+function indent(text) {
+  return text
+    .split('\n')
+    .map((line) => (line.length > 0 ? `  ${line}` : ''))
+    .join('\n');
+}
+
+const bundleSource = `(() => {\n  'use strict';\n\n  // ==================== Core Algorithms (src/core.js) ====================\n${indent(coreBody)}\n\n${indent(switcherBody)}\n})();\n`;
 
 const USERSCRIPT_HEADER = `// ==UserScript==
 // @name         X Media Wheel Switcher
@@ -33,10 +59,10 @@ const USERSCRIPT_HEADER = `// ==UserScript==
 // @grant        none
 // ==/UserScript==
 
-// Generated from src/switcher.js via \`npm run build\` — do not edit directly.
+// Generated from src/core.js + src/switcher.js via \`npm run build\` — do not edit directly.
 `;
 
-const EXTENSION_HEADER = `// Generated from src/switcher.js via \`npm run build\` — do not edit directly.\n`;
+const EXTENSION_HEADER = `// Generated from src/core.js + src/switcher.js via \`npm run build\` — do not edit directly.\n`;
 
 function syncFile(relPath, nextContent) {
   const fullPath = path.join(ROOT, relPath);
@@ -56,8 +82,9 @@ function syncFile(relPath, nextContent) {
 }
 
 const manifestPath = path.join(ROOT, 'extension/manifest.json');
-const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-manifest.version = version;
+const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
+JSON.parse(manifestRaw);
+const manifestNext = manifestRaw.replace(/"version":\s*"[^"]+"/, `"version": "${version}"`);
 
 const popupHtml = fs
   .readFileSync(path.join(ROOT, 'extension/popup.html'), 'utf8')
@@ -72,9 +99,9 @@ const readmeZh = fs
   .replace(badgeRegex, `$1${version}$3`);
 
 const dirty = [
-  syncFile('x-media-wheel-switcher.user.js', `${USERSCRIPT_HEADER}${coreSource}`),
-  syncFile('extension/content.js', `${EXTENSION_HEADER}${coreSource}`),
-  syncFile('extension/manifest.json', `${JSON.stringify(manifest, null, 2)}\n`),
+  syncFile('x-media-wheel-switcher.user.js', `${USERSCRIPT_HEADER}${bundleSource}`),
+  syncFile('extension/content.js', `${EXTENSION_HEADER}${bundleSource}`),
+  syncFile('extension/manifest.json', manifestNext),
   syncFile('extension/popup.html', popupHtml),
   syncFile('README.md', readmeEn),
   syncFile('README.zh-CN.md', readmeZh),
@@ -85,9 +112,11 @@ if (CHECK_ONLY && dirty) {
   process.exit(1);
 }
 
-// Syntax check all JS sources and build outputs
+// Syntax check all JS sources, tests, and generated build outputs
 const jsFiles = [
+  'src/core.js',
   'src/switcher.js',
+  'tests/core.test.mjs',
   'scripts/build.mjs',
   'x-media-wheel-switcher.user.js',
   'extension/content.js',
@@ -97,4 +126,6 @@ for (const rel of jsFiles) {
   execFileSync(process.execPath, ['--check', path.join(ROOT, rel)], { stdio: 'inherit' });
 }
 
-console.log(CHECK_ONLY ? `All artifacts in sync and valid (v${version}).` : `Build complete (v${version}).`);
+console.log(
+  CHECK_ONLY ? `All artifacts in sync and valid (v${version}).` : `Build complete (v${version}).`
+);

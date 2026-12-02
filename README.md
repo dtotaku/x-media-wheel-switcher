@@ -26,26 +26,28 @@ Switch multi-image posts and photo lightboxes on **X (Twitter)** with the mouse 
 
 ```text
 x-media-wheel-switcher/
-├── package.json                     # Single source of truth for version & build scripts
+├── package.json                     # Single source of truth for version & npm scripts
 ├── src/
-│   └── switcher.js                  # Single source of truth for core logic
+│   ├── core.js                      # Pure, testable stepping / latch / edge-gate algorithms
+│   └── switcher.js                  # DOM integration, X adapters, and visual indicators
+├── tests/
+│   └── core.test.mjs                # Node built-in unit tests (node --test)
 ├── scripts/
 │   └── build.mjs                    # Generates userscript + extension & syncs versions
 ├── x-media-wheel-switcher.user.js   # Generated Tampermonkey / Violentmonkey userscript
 ├── extension/                       # Chrome / Edge Extension (Manifest V3)
 │   ├── manifest.json
-│   ├── content.js                   # Generated from src/switcher.js
+│   ├── content.js                   # Generated from src/core.js + src/switcher.js
 │   ├── popup.html
 │   ├── popup.js
 │   └── icons/
-├── docs/
-│   └── demo.gif
+├── CONTRIBUTING.md
 ├── README.md
 ├── README.zh-CN.md
 └── LICENSE
 ```
 
-> Edit `src/switcher.js` or `package.json`, then run `npm run build` to regenerate outputs (`npm run check` runs in CI to guarantee zero drift).
+> Edit `src/core.js`, `src/switcher.js`, or `package.json`, then run `npm run build` to regenerate outputs (`npm test`, `npm run lint`, `npm run format:check`, and `npm run check` run in CI).
 
 ## Installation
 
@@ -66,13 +68,13 @@ x-media-wheel-switcher/
 
 Edit `CONFIG` in `x-media-wheel-switcher.user.js` or use the extension popup:
 
-| Option | Default | Description |
-| --- | --- | --- |
-| `hintStyle` | `'rim'` | `'rim'` (blue border), `'arrows'` (arrow rings), or `'none'` |
-| `edgeReleaseRolls` | `2` | Boundary scrolls at first/last photo to scroll the feed |
-| `edgeZoneOnly` | `false` | Trigger only on left/right 25% edges of a photo |
-| `smoothExtraDelta` | `240` | Extra delta per image for smooth wheels / trackpads |
-| `invertDirection` | `false` | Invert scroll direction |
+| Option             | Default | Description                                                  |
+| ------------------ | ------- | ------------------------------------------------------------ |
+| `hintStyle`        | `'rim'` | `'rim'` (blue border), `'arrows'` (arrow rings), or `'none'` |
+| `edgeReleaseRolls` | `2`     | Boundary scrolls at first/last photo to scroll the feed      |
+| `edgeZoneOnly`     | `false` | Trigger only on left/right 25% edges of a photo              |
+| `smoothExtraDelta` | `240`   | Extra delta per image for smooth wheels / trackpads          |
+| `invertDirection`  | `false` | Invert scroll direction                                      |
 
 ## License
 

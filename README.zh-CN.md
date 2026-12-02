@@ -26,26 +26,28 @@
 
 ```text
 x-media-wheel-switcher/
-├── package.json                     # 版本号唯一源与构建命令
+├── package.json                     # 版本号唯一源与构建/测试脚本
 ├── src/
-│   └── switcher.js                  # 核心逻辑唯一源文件
+│   ├── core.js                      # 纯算法模块（幅度步进 / 惯性归属锁 / 边缘双滚门）
+│   └── switcher.js                  # DOM 集成、X 双端适配与零遮挡视觉提示
+├── tests/
+│   └── core.test.mjs                # Node 原生单元测试（node --test）
 ├── scripts/
 │   └── build.mjs                    # 自动生成油猴/扩展产物并同步版本号
 ├── x-media-wheel-switcher.user.js   # 自动生成的油猴脚本
 ├── extension/                       # Chrome / Edge 扩展目录（Manifest V3）
 │   ├── manifest.json
-│   ├── content.js                   # 由 src/switcher.js 自动生成
+│   ├── content.js                   # 由 src/core.js + src/switcher.js 自动生成
 │   ├── popup.html
 │   ├── popup.js
 │   └── icons/
-├── docs/
-│   └── demo.gif
+├── CONTRIBUTING.md
 ├── README.md
 ├── README.zh-CN.md
 └── LICENSE
 ```
 
-> 开发修改只需编辑 `src/switcher.js` 或 `package.json`，执行 `npm run build` 即可同步生成全部产物（CI 会自动跑 `npm run check` 校验一致性）。
+> 开发修改只需编辑 `src/` 或 `package.json`，执行 `npm run build` 即可同步生成全部产物（CI 会自动执行 `npm test`、`npm run lint`、`npm run format:check` 和 `npm run check`）。
 
 ## 安装方式
 
@@ -66,13 +68,13 @@ x-media-wheel-switcher/
 
 扩展版可在工具栏弹窗直接调整，油猴版可修改脚本顶部 `CONFIG`：
 
-| 配置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `hintStyle` | `'rim'` | 提示样式：`'rim'`（贴边蓝框）、`'arrows'`（箭头光环）、`'none'`（关闭） |
-| `edgeReleaseRolls` | `2` | 在首张/末张滚几次放行回信息流 |
-| `edgeZoneOnly` | `false` | 仅图片左右 25% 边缘触发滚轮切图，中间始终刷流 |
-| `smoothExtraDelta` | `240` | 平滑滚轮 / 触控板每多翻 1 张所需幅度 |
-| `invertDirection` | `false` | 是否反转滚动方向 |
+| 配置项             | 默认值  | 说明                                                                    |
+| ------------------ | ------- | ----------------------------------------------------------------------- |
+| `hintStyle`        | `'rim'` | 提示样式：`'rim'`（贴边蓝框）、`'arrows'`（箭头光环）、`'none'`（关闭） |
+| `edgeReleaseRolls` | `2`     | 在首张/末张滚几次放行回信息流                                           |
+| `edgeZoneOnly`     | `false` | 仅图片左右 25% 边缘触发滚轮切图，中间始终刷流                           |
+| `smoothExtraDelta` | `240`   | 平滑滚轮 / 触控板每多翻 1 张所需幅度                                    |
+| `invertDirection`  | `false` | 是否反转滚动方向                                                        |
 
 ## 开源协议
 

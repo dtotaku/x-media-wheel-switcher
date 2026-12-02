@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a problem with wheel switching, edge release, or visual indicators on X.
+title: '[Bug]: '
+labels: ['bug']
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe the unexpected behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation Method
+      options:
+        - Userscript (Tampermonkey)
+        - Userscript (Violentmonkey)
+        - Chrome / Edge Extension (Manifest V3)
+    validations:
+      required: true
+  - type: dropdown
+    id: x_surface
+    attributes:
+      label: Where on X did it happen?
+      options:
+        - Home timeline (inline multi-image post)
+        - Tweet detail page (/status/...)
+        - Fullscreen photo lightbox (/photo/N)
+        - X PWA / Browser App
+    validations:
+      required: true
+  - type: input
+    id: browser_os
+    attributes:
+      label: Browser, OS & Input Device
+      placeholder: e.g. Chrome 131 on Windows 11, Logitech MX Master / Precision Touchpad
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open a multi-image post (optional link)
+        2. Scroll with ...
+        3. Observe ...
+    validations:
+      required: true

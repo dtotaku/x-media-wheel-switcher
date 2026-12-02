@@ -16,34 +16,286 @@
 // @grant        none
 // ==/UserScript==
 
-// Generated from src/switcher.js via `npm run build` — do not edit directly.
+// Generated from src/core.js + src/switcher.js via `npm run build` — do not edit directly.
 (() => {
   'use strict';
+
+  // ==================== Core Algorithms (src/core.js) ====================
+  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|上一|向左|前の/i;
+  const NEXT_LABEL_RE = /next\b|slide\s*right|下一|向右|次の/i;
+
+  function normalizeDelta(raw, deltaMode) {
+    if (deltaMode === 1) return raw * 33;
+    if (deltaMode === 2) return raw * 300;
+    return raw;
+  }
+
+  function createFeedLatch({ supportsScrollEnd, getCooldownMs }) {
+    const state = {
+      active: false,
+      browserScrolling: false,
+      lastWheelAt: 0,
+      lastDelta: 0,
+      lastPageScrollAt: 0,
+      dir: 0,
+    };
+
+    function markPageScroll(now) {
+      state.lastPageScrollAt = now;
+      if (supportsScrollEnd) {
+        state.browserScrolling = true;
+      }
+    }
+
+    function markScrollEnd() {
+      state.browserScrolling = false;
+    }
+
+    function markFeedWheel(normDelta, dir, now) {
+      state.active = true;
+      state.lastWheelAt = now;
+      state.lastDelta = Math.abs(normDelta);
+      state.dir = dir;
+    }
+
+    function release() {
+      state.active = false;
+    }
+
+    function isScrollBusy(now) {
+      if (state.browserScrolling && now - state.lastPageScrollAt < 1200) {
+        return true;
+      }
+      if (state.active && now - state.lastWheelAt < 260) {
+        return true;
+      }
+      return now - state.lastPageScrollAt < getCooldownMs();
+    }
+
+    function isWheelLatched(normDelta, dir, now) {
+      const absDelta = Math.abs(normDelta);
+
+      // 1. Compositor-confirmed active scroll/inertia animation (scroll -> scrollend)
+      if (state.browserScrolling && now - state.lastPageScrollAt < 1200) {
+        return true;
+      }
+
+      // 2. Continuous feed wheel stream or decaying slow-inertia tail
+      if (state.active) {
+        const wheelGap = now - state.lastWheelAt;
+
+        if (wheelGap < 260 && (absDelta < 75 || state.dir === dir)) {
+          return true;
+        }
+
+        const isDecayingTail =
+          state.dir === dir &&
+          wheelGap < 750 &&
+          absDelta < 18 &&
+          absDelta <= Math.max(12, state.lastDelta * 1.15);
+        if (isDecayingTail) {
+          return true;
+        }
+
+        state.active = false;
+      }
+
+      // 3. Cooldown guard for discrete notched-mouse scrolling / browsers without scrollend
+      return now - state.lastPageScrollAt < getCooldownMs();
+    }
+
+    return {
+      state,
+      markPageScroll,
+      markScrollEnd,
+      markFeedWheel,
+      release,
+      isScrollBusy,
+      isWheelLatched,
+    };
+  }
+
+  function createGestureTracker({ getFirstDelta, getExtraDelta }) {
+    const state = {
+      dir: 0,
+      lastAt: 0,
+      accum: 0,
+      emittedSteps: 0,
+      isSmooth: false,
+      discreteSamples: [],
+    };
+
+    function reset() {
+      state.dir = 0;
+      state.lastAt = 0;
+      state.accum = 0;
+      state.emittedSteps = 0;
+      state.isSmooth = false;
+    }
+
+    function medianOf(arr) {
+      const sorted = [...arr].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+
+    function resolveDiscreteUnit(absDelta, dt) {
+      const clamped = Math.max(80, Math.min(260, absDelta));
+      if (dt > 5000) {
+        state.discreteSamples = [clamped];
+        return clamped;
+      }
+
+      const samples = state.discreteSamples;
+      if (samples.length === 0) {
+        samples.push(clamped);
+        return clamped;
+      }
+
+      const currentMedian = medianOf(samples);
+      const isPlausibleSingleNotch =
+        absDelta <= currentMedian * 1.65 || (samples.length < 3 && dt > 220 && absDelta <= 260);
+
+      if (isPlausibleSingleNotch) {
+        samples.push(clamped);
+        if (samples.length > 5) samples.shift();
+      }
+
+      return medianOf(samples);
+    }
+
+    function computeSteps(normDelta, dir, now) {
+      const absDelta = Math.abs(normDelta);
+      const dt = now - state.lastAt;
+
+      if (dt > 220 || state.dir !== dir) {
+        state.dir = dir;
+        state.accum = 0;
+        state.emittedSteps = 0;
+        state.isSmooth = absDelta < 75;
+      } else if (absDelta < 75) {
+        state.isSmooth = true;
+      }
+      state.lastAt = now;
+
+      if (!state.isSmooth) {
+        const unit = resolveDiscreteUnit(absDelta, dt);
+        const steps = absDelta <= unit * 1.65 ? 1 : Math.min(4, Math.round(absDelta / unit));
+        state.emittedSteps += steps;
+        return steps;
+      }
+
+      state.accum += absDelta;
+      const firstDelta = getFirstDelta();
+      const extraDelta = getExtraDelta();
+      let targetTotal = 0;
+      if (state.accum >= firstDelta) {
+        targetTotal = 1 + Math.floor((state.accum - firstDelta) / extraDelta);
+      }
+
+      const deltaSteps = targetTotal - state.emittedSteps;
+      if (deltaSteps > 0) {
+        state.emittedSteps = targetTotal;
+        return deltaSteps;
+      }
+      return 0;
+    }
+
+    return {
+      state,
+      reset,
+      computeSteps,
+    };
+  }
+
+  function createEdgeGate({ getRequiredRolls, getTimeoutMs }) {
+    const state = {
+      root: null,
+      dir: 0,
+      hits: 0,
+      lastEventAt: 0,
+      lastHitAt: 0,
+      unlockedUntil: 0,
+    };
+
+    function reset() {
+      state.root = null;
+      state.dir = 0;
+      state.hits = 0;
+      state.lastEventAt = 0;
+      state.lastHitAt = 0;
+      state.unlockedUntil = 0;
+    }
+
+    function evaluate({ root, dir, absDelta, now, lastSwitchAt }) {
+      if (state.root === root && state.dir === dir && now < state.unlockedUntil) {
+        return 'release';
+      }
+
+      if (absDelta < 75 && now - lastSwitchAt < 180) {
+        return 'absorb';
+      }
+
+      const isSameEdge =
+        state.root === root && state.dir === dir && now - state.lastHitAt <= getTimeoutMs();
+
+      if (!isSameEdge) {
+        state.root = root;
+        state.dir = dir;
+        state.hits = 1;
+        state.lastEventAt = now;
+        state.lastHitAt = now;
+      } else {
+        const gapSinceLastEvent = now - state.lastEventAt;
+        const gapSinceLastHit = now - state.lastHitAt;
+        state.lastEventAt = now;
+
+        const isNewRoll = absDelta >= 75 ? gapSinceLastHit >= 45 : gapSinceLastEvent >= 120;
+        if (isNewRoll) {
+          state.hits += 1;
+          state.lastHitAt = now;
+        }
+      }
+
+      if (state.hits >= Math.max(1, getRequiredRolls())) {
+        state.unlockedUntil = now + 500;
+        return 'release';
+      }
+
+      return 'cushion';
+    }
+
+    return {
+      state,
+      reset,
+      evaluate,
+    };
+  }
 
   // ==================== Configuration ====================
   const CONFIG = {
     enabled: true,
     enableLightboxDirectWheel: true, // Direct wheel switching inside photo lightbox modals
-    enablePureWheelInline: true,     // Pure mouse wheel switching on inline timeline carousels
-    enableShiftWheel: true,          // Shift + wheel override (ignores feed momentum lock)
-    enableHorizontalWheel: true,     // Trackpad horizontal swipe / tilt-wheel support
+    enablePureWheelInline: true, // Pure mouse wheel switching on inline timeline carousels
+    enableShiftWheel: true, // Shift + wheel override (ignores feed momentum lock)
+    enableHorizontalWheel: true, // Trackpad horizontal swipe / tilt-wheel support
 
     // Zero-obstruction visual indicator style: 'rim' | 'arrows' | 'none'
     hintStyle: 'rim',
 
-    edgeZoneOnly: false,             // false = full card; true = only left/right edge zones
+    edgeZoneOnly: false, // false = full card; true = only left/right edge zones
     edgeZoneRatio: 0.25,
 
     // Edge release behavior at the first/last photo of an inline carousel
-    edgeReleaseRolls: 2,             // Boundary scrolls required to release back to the feed
-    edgeGateTimeoutMs: 2000,         // Max window (ms) between consecutive boundary scrolls
+    edgeReleaseRolls: 2, // Boundary scrolls required to release back to the feed
+    edgeGateTimeoutMs: 2000, // Max window (ms) between consecutive boundary scrolls
 
     // Smooth-wheel / trackpad sensitivity curve
-    smoothFirstDelta: 85,            // Delta required for the 1st image in a smooth gesture
-    smoothExtraDelta: 240,           // Additional delta per extra image in the same gesture
+    smoothFirstDelta: 85, // Delta required for the 1st image in a smooth gesture
+    smoothExtraDelta: 240, // Additional delta per extra image in the same gesture
 
-    scrollCooldownMs: 380,           // Feed scroll cooldown (momentum lock)
-    invertDirection: false,          // Set true to invert scroll direction (default: down = next)
+    scrollCooldownMs: 380, // Feed scroll cooldown (momentum lock)
+    invertDirection: false, // Set true to invert scroll direction (default: down = next)
   };
 
   const SYNC_KEYS = [
@@ -83,16 +335,12 @@
     });
   }
 
-  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|上一|向左|前の/i;
-  const NEXT_LABEL_RE = /next\b|slide\s*right|下一|向右|次の/i;
-
   const MEDIA_ITEM_SELECTOR =
     '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], a[data-engagement-action="media"], a[href*="/photo/"], a[href*="/video/"], video';
   const NAV_BTN_SELECTOR = 'button[aria-label], [role="button"][aria-label]';
   const SUPPORTS_SCROLLEND = 'onscrollend' in window;
 
   // ==================== State ====================
-  let lastPageScrollAt = 0;
   let lastScrollY = window.scrollY;
   let lastSwitchAt = 0;
   let pulseTimer = null;
@@ -106,107 +354,29 @@
   let activeRimCtx = null;
   let activeHintCtx = null;
 
-  // True gesture-ownership latch: keeps trackpad/free-spin inertia tails owned by the feed
-  const feedLatch = {
-    active: false,
-    browserScrolling: false,
-    lastWheelAt: 0,
-    lastDelta: 0,
-    dir: 0,
-  };
+  const feedLatch = createFeedLatch({
+    supportsScrollEnd: SUPPORTS_SCROLLEND,
+    getCooldownMs: () => CONFIG.scrollCooldownMs,
+  });
 
-  function markFeedWheel(normDelta, dir, now) {
-    feedLatch.active = true;
-    feedLatch.lastWheelAt = now;
-    feedLatch.lastDelta = Math.abs(normDelta);
-    feedLatch.dir = dir;
-  }
+  const gesture = createGestureTracker({
+    getFirstDelta: () => CONFIG.smoothFirstDelta,
+    getExtraDelta: () => CONFIG.smoothExtraDelta,
+  });
 
-  function isFeedScrollBusy(now) {
-    if (feedLatch.browserScrolling && now - lastPageScrollAt < 1200) {
-      return true;
-    }
-    if (feedLatch.active && now - feedLatch.lastWheelAt < 260) {
-      return true;
-    }
-    return now - lastPageScrollAt < CONFIG.scrollCooldownMs;
-  }
+  const edgeGate = createEdgeGate({
+    getRequiredRolls: () => CONFIG.edgeReleaseRolls,
+    getTimeoutMs: () => CONFIG.edgeGateTimeoutMs,
+  });
 
-  function isFeedWheelLatched(normDelta, dir, now) {
-    const absDelta = Math.abs(normDelta);
-
-    // 1. Browser compositor confirms an active scroll/inertia animation (scroll -> scrollend)
-    if (feedLatch.browserScrolling && now - lastPageScrollAt < 1200) {
-      return true;
-    }
-
-    // 2. Continuous feed wheel stream or decaying slow-inertia tail
-    if (feedLatch.active) {
-      const wheelGap = now - feedLatch.lastWheelAt;
-
-      if (wheelGap < 260 && (absDelta < 75 || feedLatch.dir === dir)) {
-        return true;
-      }
-
-      const isDecayingTail =
-        feedLatch.dir === dir &&
-        wheelGap < 750 &&
-        absDelta < 18 &&
-        absDelta <= Math.max(12, feedLatch.lastDelta * 1.15);
-      if (isDecayingTail) {
-        return true;
-      }
-
-      feedLatch.active = false;
-    }
-
-    // 3. Cooldown guard for discrete notched-mouse scrolling / browsers without scrollend
-    return now - lastPageScrollAt < CONFIG.scrollCooldownMs;
-  }
-
-  const gesture = {
-    dir: 0,
-    lastAt: 0,
-    accum: 0,
-    emittedSteps: 0,
-    isSmooth: false,
-    discreteSamples: [],
-  };
-
-  function resetGesture() {
-    gesture.dir = 0;
-    gesture.lastAt = 0;
-    gesture.accum = 0;
-    gesture.emittedSteps = 0;
-    gesture.isSmooth = false;
-  }
-
-  const edgeGate = {
-    root: null,
-    dir: 0,
-    hits: 0,
-    lastEventAt: 0,
-    lastHitAt: 0,
-    unlockedUntil: 0,
-  };
-
-  function resetEdgeGate() {
-    edgeGate.root = null;
-    edgeGate.dir = 0;
-    edgeGate.hits = 0;
-    edgeGate.lastEventAt = 0;
-    edgeGate.lastHitAt = 0;
-    edgeGate.unlockedUntil = 0;
-  }
-
-  let activeCarousel = {
+  const activeCarousel = {
     scroller: null,
     targetIndex: 0,
     totalCards: 0,
     expiresAt: 0,
   };
 
-  let clickQueue = {
+  const clickQueue = {
     ctx: null,
     root: null,
     dir: 0,
@@ -393,13 +563,19 @@
     const resolved = [];
     for (const el of uniqueRaw) {
       const card = resolveCardBox(el, ctx.root);
-      if (resolved.some((other) => other.el === card.el || other.el.contains(card.el) || card.el.contains(other.el))) {
+      if (
+        resolved.some(
+          (other) => other.el === card.el || other.el.contains(card.el) || card.el.contains(other.el)
+        )
+      ) {
         continue;
       }
       resolved.push(card);
     }
 
-    return resolved.sort((a, b) => a.el.getBoundingClientRect().left - b.el.getBoundingClientRect().left);
+    return resolved.sort(
+      (a, b) => a.el.getBoundingClientRect().left - b.el.getBoundingClientRect().left
+    );
   }
 
   function getScrollCandidates(ctx, cards) {
@@ -421,7 +597,12 @@
   function findVerifiedScroller(ctx, cards) {
     const cands = getScrollCandidates(ctx, cards);
     for (const c of cands) {
-      if (c.el.dataset.xWheelScroller === '1' || c.el.scrollLeft > 0 || c.ox === 'auto' || c.ox === 'scroll') {
+      if (
+        c.el.dataset.xWheelScroller === '1' ||
+        c.el.scrollLeft > 0 ||
+        c.ox === 'auto' ||
+        c.ox === 'scroll'
+      ) {
         return c.el;
       }
     }
@@ -720,7 +901,10 @@
       return;
     }
     if (CONFIG.hintStyle === 'arrows') {
-      const { prevBtn, nextBtn } = findNavButtons(activeHintCtx.root, activeHintCtx.type === 'lightbox');
+      const { prevBtn, nextBtn } = findNavButtons(
+        activeHintCtx.root,
+        activeHintCtx.type === 'lightbox'
+      );
       placeRing(prevRing, prevBtn, activeHintCtx.root, false);
       placeRing(nextRing, nextBtn, activeHintCtx.root, false);
     }
@@ -849,119 +1033,28 @@
     return relX <= CONFIG.edgeZoneRatio || relX >= 1 - CONFIG.edgeZoneRatio;
   }
 
-  function normalizeDelta(raw, deltaMode) {
-    if (deltaMode === 1) return raw * 33;
-    if (deltaMode === 2) return raw * 300;
-    return raw;
-  }
-
   // ==================== Double-Scroll Edge Release ====================
   function shouldReleaseAtEdge(ctx, target, dir, absDelta, now) {
-    if (edgeGate.root === ctx.root && edgeGate.dir === dir && now < edgeGate.unlockedUntil) {
-      return true;
-    }
+    const action = edgeGate.evaluate({
+      root: ctx.root,
+      dir,
+      absDelta,
+      now,
+      lastSwitchAt,
+    });
 
-    if (absDelta < 75 && now - lastSwitchAt < 180) {
-      return false;
-    }
-
-    const isSameEdge =
-      edgeGate.root === ctx.root &&
-      edgeGate.dir === dir &&
-      now - edgeGate.lastHitAt <= CONFIG.edgeGateTimeoutMs;
-
-    if (!isSameEdge) {
-      edgeGate.root = ctx.root;
-      edgeGate.dir = dir;
-      edgeGate.hits = 1;
-      edgeGate.lastEventAt = now;
-      edgeGate.lastHitAt = now;
-    } else {
-      const gapSinceLastEvent = now - edgeGate.lastEventAt;
-      const gapSinceLastHit = now - edgeGate.lastHitAt;
-      edgeGate.lastEventAt = now;
-
-      const isNewRoll = absDelta >= 75 ? gapSinceLastHit >= 45 : gapSinceLastEvent >= 120;
-      if (isNewRoll) {
-        edgeGate.hits += 1;
-        edgeGate.lastHitAt = now;
-      }
-    }
-
-    if (edgeGate.hits >= Math.max(1, CONFIG.edgeReleaseRolls)) {
-      edgeGate.unlockedUntil = now + 500;
-      resetGesture();
+    if (action === 'release') {
+      gesture.reset();
       resetCarouselState();
       clearClickQueue();
       hideHint();
       return true;
     }
 
-    flashEdgeRim(ctx, target, dir);
+    if (action === 'cushion') {
+      flashEdgeRim(ctx, target, dir);
+    }
     return false;
-  }
-
-  // ==================== Amplitude-Based Step Calculation ====================
-  function resolveDiscreteUnit(absDelta, dt) {
-    const clamped = Math.max(80, Math.min(260, absDelta));
-    // Re-seed rolling baseline after a long idle period (adapts if mouse/OS settings change)
-    if (dt > 5000) {
-      gesture.discreteSamples = [clamped];
-      return clamped;
-    }
-
-    const samples = gesture.discreteSamples;
-    if (samples.length === 0) {
-      samples.push(clamped);
-      return clamped;
-    }
-
-    const sorted = [...samples].sort((a, b) => a - b);
-    const currentMedian = sorted[Math.floor(sorted.length / 2)];
-
-    // Add normal single-notch-scale ticks to rolling 5-sample median; ignore mid-burst acceleration spikes
-    if (absDelta <= currentMedian * 1.65 || samples.length < 3) {
-      samples.push(clamped);
-      if (samples.length > 5) samples.shift();
-    }
-
-    const updated = [...samples].sort((a, b) => a - b);
-    return updated[Math.floor(updated.length / 2)];
-  }
-
-  function computeWheelSteps(normDelta, dir, now) {
-    const absDelta = Math.abs(normDelta);
-    const dt = now - gesture.lastAt;
-
-    if (dt > 220 || gesture.dir !== dir) {
-      gesture.dir = dir;
-      gesture.accum = 0;
-      gesture.emittedSteps = 0;
-      gesture.isSmooth = absDelta < 75;
-    } else if (absDelta < 75) {
-      gesture.isSmooth = true;
-    }
-    gesture.lastAt = now;
-
-    if (!gesture.isSmooth) {
-      const unit = resolveDiscreteUnit(absDelta, dt);
-      const steps = absDelta <= unit * 1.65 ? 1 : Math.min(4, Math.round(absDelta / unit));
-      gesture.emittedSteps += steps;
-      return steps;
-    }
-
-    gesture.accum += absDelta;
-    let targetTotal = 0;
-    if (gesture.accum >= CONFIG.smoothFirstDelta) {
-      targetTotal = 1 + Math.floor((gesture.accum - CONFIG.smoothFirstDelta) / CONFIG.smoothExtraDelta);
-    }
-
-    const deltaSteps = targetTotal - gesture.emittedSteps;
-    if (deltaSteps > 0) {
-      gesture.emittedSteps = targetTotal;
-      return deltaSteps;
-    }
-    return 0;
   }
 
   // ==================== Multi-Step Carousel & Lightbox Engine ====================
@@ -982,7 +1075,10 @@
         const anchorCenterX = anchorRect.left + anchorRect.width / 2;
         const cardRect = targetEl.getBoundingClientRect();
         const cardCenterX = cardRect.left + cardRect.width / 2;
-        targetLeft = Math.max(0, Math.min(maxScroll, scroller.scrollLeft + (cardCenterX - anchorCenterX)));
+        targetLeft = Math.max(
+          0,
+          Math.min(maxScroll, scroller.scrollLeft + (cardCenterX - anchorCenterX))
+        );
       } else {
         const card0Left = cards[0].el.getBoundingClientRect().left;
         const targetCardLeft = targetEl.getBoundingClientRect().left;
@@ -998,7 +1094,7 @@
 
     scroller.scrollTo({ left: targetLeft, behavior: 'smooth' });
     lastSwitchAt = now;
-    resetEdgeGate();
+    edgeGate.reset();
 
     showHint(ctx, target, dir);
     if (CONFIG.hintStyle === 'arrows') {
@@ -1055,7 +1151,7 @@
       clickQueue.remaining -= 1;
       targetBtn.click();
       lastSwitchAt = Date.now();
-      resetEdgeGate();
+      edgeGate.reset();
       showHint(ctx, target, dir);
 
       const stepStartTime = performance.now();
@@ -1077,7 +1173,10 @@
               const rem = clickQueue.remaining;
               clearClickQueue();
               const freshCards = getPhotoCards(ctx);
-              const nextIdx = Math.max(0, Math.min(freshCards.length - 1, startIndex + dir * (1 + rem)));
+              const nextIdx = Math.max(
+                0,
+                Math.min(freshCards.length - 1, startIndex + dir * (1 + rem))
+              );
               scrollInlineToIndex(ctx, snap.el, freshCards, dir, nextIdx, target);
               return;
             }
@@ -1138,7 +1237,7 @@
 
   function snapshotLightboxState(dialog) {
     const media = getLightboxMainMedia(dialog);
-    const src = media ? (media.currentSrc || media.src || '') : '';
+    const src = media ? media.currentSrc || media.src || '' : '';
     const left = media ? media.getBoundingClientRect().left : 0;
     return { path: location.pathname, media, src, left };
   }
@@ -1213,8 +1312,7 @@
 
           const sinceAdvance = now - advancedAt;
           const settled =
-            (stableFrames >= 2 && sinceAdvance >= MIN_SETTLE_MS) ||
-            sinceAdvance >= MAX_SETTLE_MS;
+            (stableFrames >= 2 && sinceAdvance >= MIN_SETTLE_MS) || sinceAdvance >= MAX_SETTLE_MS;
 
           if (settled) {
             clickQueue.busy = false;
@@ -1288,8 +1386,7 @@
       const nextIndex = Math.max(0, Math.min(cards.length - 1, currentIndex + dir * steps));
       const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
       const canStillNudge =
-        (dir > 0 && maxScroll - scroller.scrollLeft > 10) ||
-        (dir < 0 && scroller.scrollLeft > 10);
+        (dir > 0 && maxScroll - scroller.scrollLeft > 10) || (dir < 0 && scroller.scrollLeft > 10);
 
       if (nextIndex === currentIndex && !canStillNudge) {
         return 'edge';
@@ -1311,19 +1408,16 @@
     () => {
       if (window.scrollY !== lastScrollY) {
         lastScrollY = window.scrollY;
-        lastPageScrollAt = Date.now();
-        if (SUPPORTS_SCROLLEND) {
-          feedLatch.browserScrolling = true;
-        }
+        feedLatch.markPageScroll(Date.now());
         if (pointerRafId) {
           cancelAnimationFrame(pointerRafId);
           pointerRafId = 0;
           pendingPointer = null;
         }
         lastPointerMissTarget = null;
-        resetGesture();
+        gesture.reset();
         resetCarouselState();
-        resetEdgeGate();
+        edgeGate.reset();
         clearClickQueue();
         hideHint();
       }
@@ -1335,7 +1429,7 @@
     window.addEventListener(
       'scrollend',
       () => {
-        feedLatch.browserScrolling = false;
+        feedLatch.markScrollEnd();
       },
       { passive: true }
     );
@@ -1356,7 +1450,10 @@
       ) {
         return;
       }
-      if (activeHintCtx.root.contains(e.target) || (e.target instanceof Element && e.target.contains(activeHintCtx.root))) {
+      if (
+        activeHintCtx.root.contains(e.target) ||
+        (e.target instanceof Element && e.target.contains(activeHintCtx.root))
+      ) {
         scheduleHintSync();
       }
     },
@@ -1377,7 +1474,10 @@
     'pointermove',
     (e) => {
       if (!CONFIG.enabled || CONFIG.hintStyle === 'none') return;
-      if (!CONFIG.enablePureWheelInline && !(CONFIG.enableLightboxDirectWheel && CONFIG.hintStyle === 'arrows')) {
+      if (
+        !CONFIG.enablePureWheelInline &&
+        !(CONFIG.enableLightboxDirectWheel && CONFIG.hintStyle === 'arrows')
+      ) {
         return;
       }
       if (trackRafId || clickQueue.busy) return;
@@ -1390,7 +1490,7 @@
         /\/(photo|video)\/\d+/.test(location.pathname) &&
         Boolean(target.closest('[role="dialog"]'));
 
-      if (!inLightboxDialog && isFeedScrollBusy(now)) return;
+      if (!inLightboxDialog && feedLatch.isScrollBusy(now)) return;
 
       if (!CONFIG.edgeZoneOnly) {
         if (target === lastPointerTarget && activeHintCtx && activeHintCtx.root?.isConnected) {
@@ -1431,7 +1531,7 @@
             ctx &&
             ctx.type === 'inline' &&
             CONFIG.enablePureWheelInline &&
-            !isFeedScrollBusy(Date.now()) &&
+            !feedLatch.isScrollBusy(Date.now()) &&
             (!CONFIG.edgeZoneOnly || isInEdgeZone(snap.clientX, ctx.mediaBox))
           ) {
             lastPointerTarget = snap.target;
@@ -1474,7 +1574,7 @@
 
       const ctx = resolveMediaContext(e.target);
       if (!ctx) {
-        if (!isHorizontal) markFeedWheel(normDelta, dir, now);
+        if (!isHorizontal) feedLatch.markFeedWheel(normDelta, dir, now);
         return;
       }
 
@@ -1488,13 +1588,13 @@
         } else if (CONFIG.enableHorizontalWheel && isHorizontal) {
           mode = 'horizontal_wheel';
         } else if (CONFIG.enablePureWheelInline) {
-          const feedLatched = isFeedWheelLatched(normDelta, dir, now);
+          const feedLatched = feedLatch.isWheelLatched(normDelta, dir, now);
           const zoneOk = !CONFIG.edgeZoneOnly || isInEdgeZone(e.clientX, ctx.mediaBox);
           if (!feedLatched && zoneOk) {
             mode = 'pure_wheel';
           } else if (!isHorizontal) {
             // Stay latched to the feed for the full lifetime of this scroll/inertia gesture
-            markFeedWheel(normDelta, dir, now);
+            feedLatch.markFeedWheel(normDelta, dir, now);
           }
         }
       }
@@ -1516,7 +1616,7 @@
 
         if ((!hasTarget || atCarouselBoundary) && !hasQueueInSameDir) {
           if (shouldReleaseAtEdge(ctx, e.target, dir, absDelta, now)) {
-            markFeedWheel(normDelta, dir, now);
+            feedLatch.markFeedWheel(normDelta, dir, now);
             return;
           }
           e.preventDefault();
@@ -1525,7 +1625,7 @@
         }
       }
 
-      feedLatch.active = false;
+      feedLatch.release();
       e.preventDefault();
       e.stopPropagation();
 
@@ -1533,12 +1633,12 @@
         clearClickQueue();
       }
 
-      const steps = computeWheelSteps(normDelta, dir, now);
+      const steps = gesture.computeSteps(normDelta, dir, now);
       if (steps <= 0) return;
 
       const result = executeSteps(ctx, dir, steps, e.target);
       if (result === 'edge') {
-        resetGesture();
+        gesture.reset();
       }
     },
     { passive: false, capture: true }

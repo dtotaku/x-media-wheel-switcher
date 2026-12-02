@@ -19,14 +19,21 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
-      - name: Verify version matches git tag and build artifacts are in sync
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify tag matches package.json and run full test/lint/build checks
         run: |
-          PKG_VERSION="v$(node -p "require('./package.json').version")"
+          PKG_VERSION="v$(node -e "import('node:fs').then(fs => console.log(JSON.parse(fs.readFileSync('package.json','utf8')).version))")"
           if [ "${GITHUB_REF_NAME}" != "${PKG_VERSION}" ]; then
             echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VERSION}"
             exit 1
           fi
+          npm test
+          npm run lint
+          npm run format:check
           npm run check
 
       - name: Package Chrome / Edge extension zip
@@ -52,9 +59,16 @@ jobs:
           - **Chrome / Edge 扩展插件**：下载 \`x-media-wheel-switcher-extension-${TAG}.zip\` 解压，在 \`chrome://extensions/\` 或 \`edge://extensions/\` 开启**开发者模式**，点击**加载已解压的扩展程序**并选择解压后的文件夹即可。
           - **油猴脚本**：下载 \`x-media-wheel-switcher.user.js\` 导入，或点击 [一键安装链接](https://raw.githubusercontent.com/dtotaku/x-media-wheel-switcher/main/x-media-wheel-switcher.user.js)。
           EOF
+          ASSETS=(
+            "x-media-wheel-switcher-extension-${TAG}.zip"
+            "x-media-wheel-switcher.user.js"
+          )
+          if [ -f "docs/demo.gif" ]; then
+            cp "docs/demo.gif" "demo.gif"
+            ASSETS+=("demo.gif")
+          fi
           gh release create "${TAG}" \
-            "x-media-wheel-switcher-extension-${TAG}.zip" \
-            "x-media-wheel-switcher.user.js" \
+            "${ASSETS[@]}" \
             --latest \
             --title "X Media Wheel Switcher ${TAG}" \
             --notes-file release_notes.md
