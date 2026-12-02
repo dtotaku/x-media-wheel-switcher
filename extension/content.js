@@ -134,19 +134,16 @@
     dir: 0,
     remaining: 0,
     busy: false,
-    timer: null,
     rafId: 0,
   };
 
   function clearClickQueue() {
-    clearTimeout(clickQueue.timer);
     if (clickQueue.rafId) cancelAnimationFrame(clickQueue.rafId);
     clickQueue.ctx = null;
     clickQueue.root = null;
     clickQueue.dir = 0;
     clickQueue.remaining = 0;
     clickQueue.busy = false;
-    clickQueue.timer = null;
     clickQueue.rafId = 0;
   }
 
@@ -907,6 +904,32 @@
     runStep();
   }
 
+  function getLightboxMainMedia(dialog) {
+    const els = dialog.querySelectorAll('img, video');
+    let best = null;
+    let bestArea = 0;
+    for (const el of els) {
+      if (el.closest('section, [data-testid="primaryColumn"]')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 100 || r.height < 100) continue;
+      const visW = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+      const visH = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+      const area = visW * visH;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function snapshotLightboxState(dialog) {
+    const media = getLightboxMainMedia(dialog);
+    const src = media ? (media.currentSrc || media.src || '') : '';
+    const left = media ? media.getBoundingClientRect().left : 0;
+    return { path: location.pathname, media, src, left };
+  }
+
   function enqueueLightboxSteps(ctx, dir, steps) {
     if (clickQueue.root !== ctx.root || clickQueue.dir !== dir) {
       clearClickQueue();
@@ -916,8 +939,14 @@
     }
     clickQueue.remaining += steps;
 
-    function runNext() {
-      clickQueue.timer = null;
+    if (clickQueue.busy) return;
+
+    const MAX_RETRIES = 2;
+    const RETRY_INTERVAL_MS = 140;
+    const MIN_SETTLE_MS = 45;
+    const MAX_SETTLE_MS = 280;
+
+    function runStep() {
       if (clickQueue.remaining <= 0 || !ctx.root.isConnected) {
         clearClickQueue();
         return;
@@ -930,20 +959,86 @@
         return;
       }
 
-      clickQueue.remaining -= 1;
+      const before = snapshotLightboxState(ctx.root);
+      clickQueue.busy = true;
       targetBtn.click();
       lastSwitchAt = Date.now();
 
-      if (clickQueue.remaining > 0) {
-        clickQueue.timer = setTimeout(runNext, 55);
-      } else {
-        clearClickQueue();
+      let attemptStart = performance.now();
+      let advancedAt = 0;
+      let retries = 0;
+      let prevLeft = before.left;
+      let stableFrames = 0;
+
+      function watchLightbox(now) {
+        if (!clickQueue.busy || clickQueue.root !== ctx.root || !ctx.root.isConnected) {
+          return;
+        }
+
+        const cur = snapshotLightboxState(ctx.root);
+        const pathChanged = cur.path !== before.path;
+        const mediaChanged =
+          (cur.src && cur.src !== before.src) ||
+          (cur.media && before.media && cur.media !== before.media) ||
+          Math.abs(cur.left - before.left) > 15;
+        const advanced = pathChanged || mediaChanged;
+
+        if (advanced) {
+          if (!advancedAt) {
+            advancedAt = now;
+            prevLeft = cur.left;
+            stableFrames = 0;
+          } else {
+            if (Math.abs(cur.left - prevLeft) < 0.6) {
+              stableFrames += 1;
+            } else {
+              stableFrames = 0;
+            }
+            prevLeft = cur.left;
+          }
+
+          const sinceAdvance = now - advancedAt;
+          const settled =
+            (stableFrames >= 2 && sinceAdvance >= MIN_SETTLE_MS) ||
+            sinceAdvance >= MAX_SETTLE_MS;
+
+          if (settled) {
+            clickQueue.busy = false;
+            clickQueue.rafId = 0;
+            clickQueue.remaining -= 1;
+            lastSwitchAt = Date.now();
+            if (clickQueue.remaining > 0) {
+              runStep();
+            } else {
+              clearClickQueue();
+            }
+            return;
+          }
+        } else if (now - attemptStart >= RETRY_INTERVAL_MS) {
+          if (retries < MAX_RETRIES) {
+            const freshBtns = findNavButtons(ctx.root, true);
+            const retryBtn = dir > 0 ? freshBtns.nextBtn : freshBtns.prevBtn;
+            if (!retryBtn) {
+              clearClickQueue();
+              return;
+            }
+            retries += 1;
+            attemptStart = now;
+            retryBtn.click();
+            lastSwitchAt = Date.now();
+          } else {
+            clearClickQueue();
+            return;
+          }
+        }
+
+        clickQueue.rafId = requestAnimationFrame(watchLightbox);
       }
+
+      clickQueue.rafId = requestAnimationFrame(watchLightbox);
     }
 
-    if (!clickQueue.timer) {
-      runNext();
-    }
+    runStep();
   }
 
   function executeSteps(ctx, dir, steps, target) {
