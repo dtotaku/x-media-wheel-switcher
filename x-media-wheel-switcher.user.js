@@ -52,6 +52,7 @@
 
   const MEDIA_ITEM_SELECTOR =
     '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], a[data-engagement-action="media"], a[href*="/photo/"], a[href*="/video/"], video';
+  const NAV_BTN_SELECTOR = 'button[aria-label], [role="button"][aria-label]';
 
   // ==================== State ====================
   let lastPageScrollAt = 0;
@@ -59,7 +60,14 @@
   let lastSwitchAt = 0;
   let pulseTimer = null;
   let trackRafId = 0;
+  let pointerRafId = 0;
+  let scrollSyncRafId = 0;
+  let pendingPointer = null;
+  let lastPointerTarget = null;
+  let lastPointerMissTarget = null;
+  let lastPointerMissAt = 0;
   let activeRimCtx = null;
+  let activeHintCtx = null;
 
   const gesture = {
     dir: 0,
@@ -499,6 +507,7 @@
 
   function showHint(ctx, target, pulseDir = 0) {
     if (CONFIG.hintStyle === 'none' || !ctx || ctx.type !== 'inline') return;
+    activeHintCtx = ctx;
 
     if (CONFIG.hintStyle === 'rim') {
       activeRimCtx = ctx;
@@ -529,7 +538,18 @@
 
   function hideHint() {
     activeRimCtx = null;
+    activeHintCtx = null;
+    lastPointerTarget = null;
     stopTracking();
+    if (pointerRafId) {
+      cancelAnimationFrame(pointerRafId);
+      pointerRafId = 0;
+      pendingPointer = null;
+    }
+    if (scrollSyncRafId) {
+      cancelAnimationFrame(scrollSyncRafId);
+      scrollSyncRafId = 0;
+    }
     clearTimeout(pulseTimer);
     clipBox.style.opacity = '0';
     prevRing.style.opacity = '0';
@@ -537,6 +557,17 @@
   }
 
   // ==================== DOM Helpers ====================
+  function isPotentialInlineMediaTarget(target) {
+    if (!(target instanceof Element)) return false;
+    if (target.closest(MEDIA_ITEM_SELECTOR)) return true;
+    const btn = target.closest(NAV_BTN_SELECTOR);
+    if (btn) {
+      const label = btn.getAttribute('aria-label') || '';
+      if (PREV_LABEL_RE.test(label) || NEXT_LABEL_RE.test(label)) return true;
+    }
+    return Boolean(activeHintCtx?.mediaBox?.contains(target));
+  }
+
   function isInsideScrollablePane(target, boundary) {
     let cur = target;
     while (cur && cur !== boundary && cur !== document.body) {
@@ -551,16 +582,19 @@
   }
 
   function findNavButtons(root, excludeReplies = false) {
-    const candidates = root.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+    const candidates = root.querySelectorAll(NAV_BTN_SELECTOR);
     let prevBtn = null;
     let nextBtn = null;
 
     for (const btn of candidates) {
-      if (!isButtonUsable(btn, root)) continue;
-      if (excludeReplies && btn.closest('section, [data-testid="primaryColumn"]')) continue;
       const label = btn.getAttribute('aria-label') || '';
-      if (!prevBtn && PREV_LABEL_RE.test(label)) prevBtn = btn;
-      if (!nextBtn && NEXT_LABEL_RE.test(label)) nextBtn = btn;
+      const wantPrev = !prevBtn && PREV_LABEL_RE.test(label);
+      const wantNext = !nextBtn && NEXT_LABEL_RE.test(label);
+      if (!wantPrev && !wantNext) continue;
+      if (excludeReplies && btn.closest('section, [data-testid="primaryColumn"]')) continue;
+      if (!isButtonUsable(btn, root)) continue;
+      if (wantPrev) prevBtn = btn;
+      if (wantNext) nextBtn = btn;
       if (prevBtn && nextBtn) break;
     }
     return { prevBtn, nextBtn };
@@ -569,10 +603,11 @@
   function findCarouselWrapper(btn, article) {
     let cur = btn.parentElement;
     while (cur && cur !== article) {
-      const rect = cur.getBoundingClientRect();
-      const hasMedia = cur.querySelector(MEDIA_ITEM_SELECTOR);
-      if (hasMedia && rect.width > 180 && rect.height > 120) {
-        return cur;
+      if (cur.querySelector(MEDIA_ITEM_SELECTOR)) {
+        const rect = cur.getBoundingClientRect();
+        if (rect.width > 180 && rect.height > 120) {
+          return cur;
+        }
       }
       cur = cur.parentElement;
     }
@@ -944,6 +979,12 @@
       if (window.scrollY !== lastScrollY) {
         lastScrollY = window.scrollY;
         lastPageScrollAt = Date.now();
+        if (pointerRafId) {
+          cancelAnimationFrame(pointerRafId);
+          pointerRafId = 0;
+          pendingPointer = null;
+        }
+        lastPointerMissTarget = null;
         resetGesture();
         resetCarouselState();
         resetEdgeGate();
@@ -958,21 +999,24 @@
     'scroll',
     (e) => {
       if (
+        CONFIG.hintStyle !== 'rim' ||
+        !activeRimCtx ||
+        !activeRimCtx.root ||
+        !activeRimCtx.root.isConnected ||
         e.target === document ||
         e.target === document.documentElement ||
         e.target === document.body
       ) {
         return;
       }
-      if (
-        CONFIG.hintStyle === 'rim' &&
-        activeRimCtx &&
-        activeRimCtx.root &&
-        activeRimCtx.root.isConnected &&
-        activeRimCtx.root.contains(e.target)
-      ) {
-        const active = pickActiveCard(activeRimCtx, null);
-        if (active) renderRimOnCard(active.card, activeRimCtx.root, 0);
+      if (!activeRimCtx.root.contains(e.target)) return;
+      if (!scrollSyncRafId) {
+        scrollSyncRafId = requestAnimationFrame(() => {
+          scrollSyncRafId = 0;
+          if (!activeRimCtx || !activeRimCtx.root?.isConnected) return;
+          const active = pickActiveCard(activeRimCtx, null);
+          if (active) renderRimOnCard(active.card, activeRimCtx.root, 0);
+        });
       }
     },
     { passive: true, capture: true }
@@ -983,16 +1027,62 @@
     (e) => {
       if (!CONFIG.enablePureWheelInline || CONFIG.hintStyle === 'none') return;
       if (trackRafId || clickQueue.busy) return;
-      const ctx = resolveMediaContext(e.target);
-      if (
-        ctx &&
-        ctx.type === 'inline' &&
-        Date.now() - lastPageScrollAt >= CONFIG.scrollCooldownMs &&
-        (!CONFIG.edgeZoneOnly || isInEdgeZone(e.clientX, ctx.mediaBox))
-      ) {
-        showHint(ctx, e.target, 0);
-      } else {
-        hideHint();
+
+      const now = Date.now();
+      if (now - lastPageScrollAt < CONFIG.scrollCooldownMs) return;
+
+      const target = e.target;
+      if (!CONFIG.edgeZoneOnly) {
+        if (target === lastPointerTarget && activeHintCtx && activeHintCtx.root?.isConnected) {
+          return;
+        }
+        if (target === lastPointerMissTarget && now - lastPointerMissAt < 150) {
+          return;
+        }
+      }
+
+      if (!isPotentialInlineMediaTarget(target)) {
+        lastPointerTarget = null;
+        if (pointerRafId) {
+          cancelAnimationFrame(pointerRafId);
+          pointerRafId = 0;
+          pendingPointer = null;
+        }
+        if (activeHintCtx) {
+          hideHint();
+        }
+        return;
+      }
+
+      pendingPointer = { target, clientX: e.clientX };
+      if (!pointerRafId) {
+        pointerRafId = requestAnimationFrame(() => {
+          pointerRafId = 0;
+          const snap = pendingPointer;
+          pendingPointer = null;
+          if (!snap || trackRafId || clickQueue.busy) return;
+          if (!(snap.target instanceof Element) || !snap.target.isConnected) {
+            hideHint();
+            return;
+          }
+          if (Date.now() - lastPageScrollAt < CONFIG.scrollCooldownMs) return;
+
+          const ctx = resolveMediaContext(snap.target);
+          if (
+            ctx &&
+            ctx.type === 'inline' &&
+            (!CONFIG.edgeZoneOnly || isInEdgeZone(snap.clientX, ctx.mediaBox))
+          ) {
+            lastPointerTarget = snap.target;
+            lastPointerMissTarget = null;
+            showHint(ctx, snap.target, 0);
+          } else {
+            lastPointerTarget = null;
+            lastPointerMissTarget = snap.target;
+            lastPointerMissAt = Date.now();
+            hideHint();
+          }
+        });
       }
     },
     { passive: true }
