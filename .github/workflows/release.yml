@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package Chrome / Edge extension zip
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          (cd extension && zip -r "../x-media-wheel-switcher-extension-${TAG}.zip" .)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat <<EOF > release_notes.md
+          ## Downloads
+
+          - **Chrome / Edge Extension**: Download \`x-media-wheel-switcher-extension-${TAG}.zip\`, extract it, open \`chrome://extensions/\` or \`edge://extensions/\`, enable **Developer mode**, and click **Load unpacked** on the extracted folder.
+          - **Userscript (Tampermonkey / Violentmonkey)**: Download \`x-media-wheel-switcher.user.js\` or install directly via [Raw link](https://raw.githubusercontent.com/dtotaku/x-media-wheel-switcher/main/x-media-wheel-switcher.user.js).
+
+          ---
+
+          ## 下载说明
+
+          - **Chrome / Edge 扩展插件**：下载 \`x-media-wheel-switcher-extension-${TAG}.zip\` 解压，在 \`chrome://extensions/\` 或 \`edge://extensions/\` 开启**开发者模式**，点击**加载已解压的扩展程序**并选择解压后的文件夹即可。
+          - **油猴脚本**：下载 \`x-media-wheel-switcher.user.js\` 导入，或点击 [一键安装链接](https://raw.githubusercontent.com/dtotaku/x-media-wheel-switcher/main/x-media-wheel-switcher.user.js)。
+          EOF
+          gh release create "${TAG}" \
+            "x-media-wheel-switcher-extension-${TAG}.zip" \
+            "x-media-wheel-switcher.user.js" \
+            --title "X Media Wheel Switcher ${TAG}" \
+            --notes-file release_notes.md

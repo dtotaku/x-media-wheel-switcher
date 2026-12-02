@@ -4,6 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-2.2.0-1d9bf0)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![Latest Release](https://img.shields.io/github/v/release/dtotaku/x-media-wheel-switcher?label=release&color=1d9bf0)](https://github.com/dtotaku/x-media-wheel-switcher/releases/latest)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -46,9 +47,9 @@ x-media-wheel-switcher/
 
 ### Option 2: Chrome / Edge Extension (Manifest V3)
 
-1. Download or clone this repository.
+1. Download the extension zip from [Releases](https://github.com/dtotaku/x-media-wheel-switcher/releases/latest) and extract it (or clone this repo and use the `extension/` folder).
 2. Open `chrome://extensions/` or `edge://extensions/` and enable **Developer mode**.
-3. Click **Load unpacked** and select the **`extension/`** folder.
+3. Click **Load unpacked** and select the extracted folder.
 4. Refresh `x.com` (`Ctrl + F5`). Click the extension icon anytime to adjust settings live.
 
 ## Configuration
