@@ -10,6 +10,10 @@
 
 在 **X (Twitter)** 网页版与浏览器应用（PWA）中，直接用鼠标滚轮切换多图帖子和大图弹窗，且不干扰正常刷信息流。
 
+<p>
+  <img src="docs/demo.gif" alt="X Media Wheel Switcher 演示" width="760" />
+</p>
+
 </div>
 
 ## 核心特点
