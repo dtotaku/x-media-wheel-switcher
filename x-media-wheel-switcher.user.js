@@ -1,0 +1,1076 @@
+// ==UserScript==
+// @name         X Media Wheel Switcher
+// @namespace    https://github.com/dtotaku/x-media-wheel-switcher
+// @version      2.2.0
+// @description  Switch multi-image posts and photo lightboxes on X (Twitter) with the mouse wheel — featuring feed momentum lock, amplitude-based stepping, double-scroll edge release, and zero-obstruction border feedback.
+// @author       dtotaku
+// @homepageURL  https://github.com/dtotaku/x-media-wheel-switcher
+// @supportURL   https://github.com/dtotaku/x-media-wheel-switcher/issues
+// @updateURL    https://raw.githubusercontent.com/dtotaku/x-media-wheel-switcher/main/x-media-wheel-switcher.user.js
+// @downloadURL  https://raw.githubusercontent.com/dtotaku/x-media-wheel-switcher/main/x-media-wheel-switcher.user.js
+// @license      MIT
+// @match        https://x.com/*
+// @match        https://*.x.com/*
+// @match        https://twitter.com/*
+// @match        https://*.twitter.com/*
+// @grant        none
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  // ==================== Configuration ====================
+  const CONFIG = {
+    enableLightboxDirectWheel: true, // Direct wheel switching inside photo lightbox modals
+    enablePureWheelInline: true,     // Pure mouse wheel switching on inline timeline carousels
+    enableShiftWheel: true,          // Shift + wheel override (ignores feed momentum lock)
+    enableHorizontalWheel: true,     // Trackpad horizontal swipe / tilt-wheel support
+
+    // Zero-obstruction visual indicator style:
+    // 'rim'    -> 2px blue border hugging the active photo card
+    // 'arrows' -> Glow rings around X's native prev/next arrow buttons
+    // 'none'   -> No visual indicator
+    hintStyle: 'rim',
+
+    edgeZoneOnly: false,             // false = full card; true = only left/right edge zones
+    edgeZoneRatio: 0.25,
+
+    // Edge release behavior at the first/last photo of an inline carousel
+    edgeReleaseRolls: 2,             // Number of boundary scrolls required to release back to the feed
+    edgeGateTimeoutMs: 2000,         // Max window (ms) between consecutive boundary scrolls
+
+    // Smooth-wheel / trackpad sensitivity curve
+    smoothFirstDelta: 85,            // Delta required for the 1st image in a smooth gesture
+    smoothExtraDelta: 240,           // Additional delta per extra image in the same gesture
+
+    scrollCooldownMs: 380,           // Feed scroll cooldown (momentum lock)
+    invertDirection: false,          // Set true to invert scroll direction (default: down = next)
+  };
+
+  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|上一|向左|前の/i;
+  const NEXT_LABEL_RE = /next\b|slide\s*right|下一|向右|次の/i;
+
+  const MEDIA_ITEM_SELECTOR =
+    '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], a[data-engagement-action="media"], a[href*="/photo/"], a[href*="/video/"], video';
+
+  // ==================== State ====================
+  let lastPageScrollAt = 0;
+  let lastScrollY = window.scrollY;
+  let lastSwitchAt = 0;
+  let pulseTimer = null;
+  let trackRafId = 0;
+  let activeRimCtx = null;
+
+  const gesture = {
+    dir: 0,
+    lastAt: 0,
+    accum: 0,
+    emittedSteps: 0,
+    isSmooth: false,
+    discreteUnit: 0,
+  };
+
+  function resetGesture() {
+    gesture.dir = 0;
+    gesture.lastAt = 0;
+    gesture.accum = 0;
+    gesture.emittedSteps = 0;
+    gesture.isSmooth = false;
+  }
+
+  const edgeGate = {
+    root: null,
+    dir: 0,
+    hits: 0,
+    lastEventAt: 0,
+    lastHitAt: 0,
+    unlockedUntil: 0,
+  };
+
+  function resetEdgeGate() {
+    edgeGate.root = null;
+    edgeGate.dir = 0;
+    edgeGate.hits = 0;
+    edgeGate.lastEventAt = 0;
+    edgeGate.lastHitAt = 0;
+    edgeGate.unlockedUntil = 0;
+  }
+
+  let activeCarousel = {
+    scroller: null,
+    targetIndex: 0,
+    totalCards: 0,
+    expiresAt: 0,
+  };
+
+  let clickQueue = {
+    ctx: null,
+    root: null,
+    dir: 0,
+    remaining: 0,
+    busy: false,
+    timer: null,
+    rafId: 0,
+  };
+
+  function clearClickQueue() {
+    clearTimeout(clickQueue.timer);
+    if (clickQueue.rafId) cancelAnimationFrame(clickQueue.rafId);
+    clickQueue.ctx = null;
+    clickQueue.root = null;
+    clickQueue.dir = 0;
+    clickQueue.remaining = 0;
+    clickQueue.busy = false;
+    clickQueue.timer = null;
+    clickQueue.rafId = 0;
+  }
+
+  function resetCarouselState() {
+    activeCarousel.scroller = null;
+    activeCarousel.targetIndex = 0;
+    activeCarousel.totalCards = 0;
+    activeCarousel.expiresAt = 0;
+  }
+
+  // ==================== Zero-Obstruction Visual Indicators ====================
+  const clipBox = document.createElement('div');
+  Object.assign(clipBox.style, {
+    position: 'fixed',
+    zIndex: '9999',
+    pointerEvents: 'none',
+    overflow: 'hidden',
+    opacity: '0',
+    transition: 'opacity 0.14s ease',
+  });
+
+  const rimEl = document.createElement('div');
+  Object.assign(rimEl.style, {
+    position: 'absolute',
+    boxSizing: 'border-box',
+    borderRadius: '12px',
+    border: '2px solid rgba(29, 155, 240, 0.78)',
+    boxShadow: 'inset 0 0 0 1px rgba(29, 155, 240, 0.25)',
+    transition: 'border-color 0.16s ease, box-shadow 0.16s ease',
+  });
+  clipBox.appendChild(rimEl);
+
+  function createArrowRing() {
+    const el = document.createElement('div');
+    Object.assign(el.style, {
+      position: 'fixed',
+      zIndex: '9999',
+      pointerEvents: 'none',
+      boxSizing: 'border-box',
+      borderRadius: '999px',
+      border: '2px solid rgba(29, 155, 240, 0.75)',
+      boxShadow: '0 0 10px rgba(29, 155, 240, 0.35)',
+      opacity: '0',
+      transform: 'scale(1)',
+      transition: 'opacity 0.15s ease, transform 0.15s ease',
+    });
+    return el;
+  }
+
+  const prevRing = createArrowRing();
+  const nextRing = createArrowRing();
+
+  function mountIfNeeded(el) {
+    if (!el.isConnected && document.body) {
+      document.body.appendChild(el);
+    }
+  }
+
+  function stopTracking() {
+    if (trackRafId) {
+      cancelAnimationFrame(trackRafId);
+      trackRafId = 0;
+    }
+  }
+
+  // ==================== Visibility & Button Usability Checks ====================
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function isButtonUsable(btn, boundary) {
+    if (!btn || !btn.isConnected) return false;
+    if (btn.disabled) return false;
+    if (btn.getAttribute('aria-disabled') === 'true') return false;
+    if (btn.getAttribute('aria-hidden') === 'true') return false;
+
+    const rect = btn.getBoundingClientRect();
+    if (rect.width < 12 || rect.height < 12) return false;
+
+    const btnStyle = window.getComputedStyle(btn);
+    if (btnStyle.display === 'none') return false;
+    if (btnStyle.visibility === 'hidden' || btnStyle.visibility === 'collapse') return false;
+    if (btnStyle.pointerEvents === 'none') return false;
+
+    const btnOpacity = parseFloat(btnStyle.opacity);
+    const btnFading = /opacity|all/.test(btnStyle.transitionProperty || '');
+    if (btnOpacity <= 0.05 && !btnFading) return false;
+
+    let cur = btn.parentElement;
+    while (cur && cur !== document.body) {
+      if (cur.getAttribute?.('aria-hidden') === 'true') return false;
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none') return false;
+
+      const curOpacity = parseFloat(style.opacity);
+      const curFading = /opacity|all/.test(style.transitionProperty || '');
+      if (curOpacity <= 0.05 && !curFading) return false;
+
+      if (/hidden|clip/.test(`${style.overflowX} ${style.overflowY}`)) {
+        const pr = cur.getBoundingClientRect();
+        if (pr.width <= 1 || pr.height <= 1) return false;
+        const interW = Math.min(rect.right, pr.right) - Math.max(rect.left, pr.left);
+        const interH = Math.min(rect.bottom, pr.bottom) - Math.max(rect.top, pr.top);
+        if (interW < 8 || interH < 8) return false;
+      }
+
+      if (cur === boundary) break;
+      cur = cur.parentElement;
+    }
+
+    return true;
+  }
+
+  // ==================== Card & Carousel Scroller Discovery ====================
+  function resolveCardBox(el, stopEl) {
+    const baseRect = el.getBoundingClientRect();
+    let bestEl = el;
+    let bestRadius = parseFloat(window.getComputedStyle(el).borderRadius) || 0;
+
+    let cur = el.parentElement;
+    for (let i = 0; i < 5 && cur && cur !== stopEl; i++) {
+      const r = cur.getBoundingClientRect();
+      if (Math.abs(r.width - baseRect.width) <= 6 && Math.abs(r.height - baseRect.height) <= 6) {
+        const style = window.getComputedStyle(cur);
+        const radius = parseFloat(style.borderRadius) || 0;
+        const hasSnap = Boolean(style.scrollSnapAlign && style.scrollSnapAlign !== 'none');
+        if (radius > bestRadius || hasSnap) {
+          bestEl = cur;
+          if (radius > bestRadius) bestRadius = radius;
+        }
+      } else {
+        break;
+      }
+      cur = cur.parentElement;
+    }
+
+    const finalRadius = parseFloat(window.getComputedStyle(bestEl).borderRadius) || bestRadius || 12;
+    return { el: bestEl, radius: finalRadius };
+  }
+
+  function getPhotoCards(ctx) {
+    const scope = ctx.mediaBox || ctx.root;
+    let raw = Array.from(scope.querySelectorAll(MEDIA_ITEM_SELECTOR));
+    if (raw.length === 0 && ctx.root) {
+      raw = Array.from(ctx.root.querySelectorAll(MEDIA_ITEM_SELECTOR));
+    }
+
+    const uniqueRaw = [];
+    for (const el of raw) {
+      if (!isVisible(el)) continue;
+      if (uniqueRaw.some((other) => other.contains(el) || el.contains(other))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 60 || r.height < 60) continue;
+      uniqueRaw.push(el);
+    }
+
+    const resolved = [];
+    for (const el of uniqueRaw) {
+      const card = resolveCardBox(el, ctx.root);
+      if (resolved.some((other) => other.el === card.el || other.el.contains(card.el) || card.el.contains(other.el))) {
+        continue;
+      }
+      resolved.push(card);
+    }
+
+    return resolved.sort((a, b) => a.el.getBoundingClientRect().left - b.el.getBoundingClientRect().left);
+  }
+
+  function getScrollCandidates(ctx, cards) {
+    const list = [];
+    if (!cards || cards.length === 0) return list;
+    let cur = cards[0].el.parentElement;
+    while (cur && cur !== ctx.root && cur !== document.body) {
+      if (cur.scrollWidth > cur.clientWidth + 10 && cur.dataset.xWheelScroller !== '0') {
+        const ox = window.getComputedStyle(cur).overflowX;
+        if (ox === 'auto' || ox === 'scroll' || ox === 'hidden') {
+          list.push({ el: cur, ox });
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return list;
+  }
+
+  function findVerifiedScroller(ctx, cards) {
+    const cands = getScrollCandidates(ctx, cards);
+    for (const c of cands) {
+      if (c.el.dataset.xWheelScroller === '1' || c.el.scrollLeft > 0 || c.ox === 'auto' || c.ox === 'scroll') {
+        return c.el;
+      }
+    }
+    return null;
+  }
+
+  function getVisibleClipRect(cardEl, article) {
+    const clip = {
+      left: 0,
+      top: 0,
+      right: window.innerWidth,
+      bottom: window.innerHeight,
+    };
+
+    let foundHorizontalClip = false;
+    let cur = cardEl.parentElement;
+    while (cur && cur !== document.body) {
+      const style = window.getComputedStyle(cur);
+      const r = cur.getBoundingClientRect();
+      if (/hidden|clip|auto|scroll/.test(style.overflowX)) {
+        clip.left = Math.max(clip.left, r.left);
+        clip.right = Math.min(clip.right, r.right);
+        foundHorizontalClip = true;
+      }
+      if (/hidden|clip|auto|scroll/.test(style.overflowY)) {
+        clip.top = Math.max(clip.top, r.top);
+        clip.bottom = Math.min(clip.bottom, r.bottom);
+      }
+      if (cur === article) {
+        if (!foundHorizontalClip) {
+          clip.left = Math.max(clip.left, r.left);
+          clip.right = Math.min(clip.right, r.right);
+        }
+        break;
+      }
+      cur = cur.parentElement;
+    }
+
+    return clip;
+  }
+
+  function getVisibleRatio(cardEl, clip) {
+    const r = cardEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return 0;
+    const visW = Math.max(0, Math.min(r.right, clip.right) - Math.max(r.left, clip.left));
+    const visH = Math.max(0, Math.min(r.bottom, clip.bottom) - Math.max(r.top, clip.top));
+    return (visW * visH) / (r.width * r.height);
+  }
+
+  function pickActiveCard(ctx, target, cardsOverride = null) {
+    const cards = cardsOverride || getPhotoCards(ctx);
+    if (cards.length === 0) return null;
+
+    const anchorRect = (ctx.mediaBox || ctx.root).getBoundingClientRect();
+    const anchorCenterX = (anchorRect.left + anchorRect.right) / 2;
+
+    const scored = cards.map((card, index) => {
+      const clip = getVisibleClipRect(card.el, ctx.root);
+      const r = card.el.getBoundingClientRect();
+      const ratio = getVisibleRatio(card.el, clip);
+      const cardCenterX = (r.left + r.right) / 2;
+      return { card, index, ratio, distToCenter: Math.abs(cardCenterX - anchorCenterX) };
+    });
+
+    if (target instanceof Element) {
+      const hovered = scored.find((s) => s.card.el.contains(target));
+      if (hovered && hovered.ratio >= 0.85) {
+        return hovered;
+      }
+    }
+
+    scored.sort((a, b) => {
+      if (Math.abs(b.ratio - a.ratio) > 0.05) return b.ratio - a.ratio;
+      return a.distToCenter - b.distToCenter;
+    });
+
+    return scored[0];
+  }
+
+  function renderRimOnCard(card, article, pulseDir = 0) {
+    if (!card || !card.el.isConnected) {
+      hideHint();
+      return;
+    }
+    const r = card.el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      hideHint();
+      return;
+    }
+
+    const clip = getVisibleClipRect(card.el, article);
+    const boxLeft = Math.max(0, clip.left);
+    const boxTop = Math.max(0, clip.top);
+    const boxRight = Math.min(window.innerWidth, clip.right);
+    const boxBottom = Math.min(window.innerHeight, clip.bottom);
+    const boxW = boxRight - boxLeft;
+    const boxH = boxBottom - boxTop;
+
+    if (boxW <= 0 || boxH <= 0) {
+      hideHint();
+      return;
+    }
+
+    mountIfNeeded(clipBox);
+    clipBox.style.left = `${boxLeft}px`;
+    clipBox.style.top = `${boxTop}px`;
+    clipBox.style.width = `${boxW}px`;
+    clipBox.style.height = `${boxH}px`;
+
+    rimEl.style.left = `${r.left - boxLeft}px`;
+    rimEl.style.top = `${r.top - boxTop}px`;
+    rimEl.style.width = `${r.width}px`;
+    rimEl.style.height = `${r.height}px`;
+    rimEl.style.borderRadius = `${card.radius}px`;
+
+    if (pulseDir !== 0) {
+      clearTimeout(pulseTimer);
+      rimEl.style.borderColor = 'rgba(29, 155, 240, 0.72)';
+      if (pulseDir > 0) rimEl.style.borderRightColor = 'rgba(29, 155, 240, 1)';
+      if (pulseDir < 0) rimEl.style.borderLeftColor = 'rgba(29, 155, 240, 1)';
+      rimEl.style.boxShadow = 'inset 0 0 0 1px rgba(29, 155, 240, 0.5)';
+      pulseTimer = setTimeout(() => {
+        rimEl.style.borderColor = 'rgba(29, 155, 240, 0.78)';
+        rimEl.style.boxShadow = 'inset 0 0 0 1px rgba(29, 155, 240, 0.25)';
+      }, 180);
+    }
+
+    clipBox.style.opacity = '1';
+  }
+
+  function flashEdgeRim(ctx, target, dir) {
+    if (CONFIG.hintStyle !== 'rim') return;
+    if (activeRimCtx !== ctx) {
+      showHint(ctx, target, 0);
+    }
+    clearTimeout(pulseTimer);
+    rimEl.style.borderColor = 'rgba(29, 155, 240, 0.35)';
+    if (dir > 0) rimEl.style.borderRightColor = 'rgba(255, 255, 255, 0.92)';
+    if (dir < 0) rimEl.style.borderLeftColor = 'rgba(255, 255, 255, 0.92)';
+    pulseTimer = setTimeout(() => {
+      rimEl.style.borderColor = 'rgba(29, 155, 240, 0.78)';
+    }, 260);
+  }
+
+  function trackSlideSmoothly(ctx, pulseDir, durationMs = 700) {
+    stopTracking();
+    activeRimCtx = ctx;
+    const start = performance.now();
+
+    const first = pickActiveCard(ctx, null);
+    if (first) renderRimOnCard(first.card, ctx.root, pulseDir);
+
+    function step(now) {
+      if (!ctx.root || !ctx.root.isConnected || activeRimCtx !== ctx) {
+        stopTracking();
+        return;
+      }
+      const active = pickActiveCard(ctx, null);
+      if (active) renderRimOnCard(active.card, ctx.root, 0);
+
+      if (now - start < durationMs) {
+        trackRafId = requestAnimationFrame(step);
+      } else {
+        trackRafId = 0;
+      }
+    }
+
+    trackRafId = requestAnimationFrame(step);
+  }
+
+  function placeRing(ring, btn, boundary, activePulse) {
+    if (!btn || !isButtonUsable(btn, boundary)) {
+      ring.style.opacity = '0';
+      return;
+    }
+    mountIfNeeded(ring);
+    const r = btn.getBoundingClientRect();
+    ring.style.left = `${r.left - 2}px`;
+    ring.style.top = `${r.top - 2}px`;
+    ring.style.width = `${r.width + 4}px`;
+    ring.style.height = `${r.height + 4}px`;
+    ring.style.opacity = '1';
+    ring.style.transform = activePulse ? 'scale(1.14)' : 'scale(1)';
+  }
+
+  function showHint(ctx, target, pulseDir = 0) {
+    if (CONFIG.hintStyle === 'none' || !ctx || ctx.type !== 'inline') return;
+
+    if (CONFIG.hintStyle === 'rim') {
+      activeRimCtx = ctx;
+      if (pulseDir !== 0) {
+        trackSlideSmoothly(ctx, pulseDir);
+      } else {
+        stopTracking();
+        const picked = pickActiveCard(ctx, target);
+        if (picked) renderRimOnCard(picked.card, ctx.root, 0);
+        else hideHint();
+      }
+      return;
+    }
+
+    if (CONFIG.hintStyle === 'arrows') {
+      clearTimeout(pulseTimer);
+      const { prevBtn, nextBtn } = findNavButtons(ctx.root, false);
+      placeRing(prevRing, prevBtn, ctx.root, pulseDir < 0);
+      placeRing(nextRing, nextBtn, ctx.root, pulseDir > 0);
+      if (pulseDir !== 0) {
+        pulseTimer = setTimeout(() => {
+          prevRing.style.transform = 'scale(1)';
+          nextRing.style.transform = 'scale(1)';
+        }, 160);
+      }
+    }
+  }
+
+  function hideHint() {
+    activeRimCtx = null;
+    stopTracking();
+    clearTimeout(pulseTimer);
+    clipBox.style.opacity = '0';
+    prevRing.style.opacity = '0';
+    nextRing.style.opacity = '0';
+  }
+
+  // ==================== DOM Helpers ====================
+  function isInsideScrollablePane(target, boundary) {
+    let cur = target;
+    while (cur && cur !== boundary && cur !== document.body) {
+      const style = window.getComputedStyle(cur);
+      const oy = style.overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight + 4) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function findNavButtons(root, excludeReplies = false) {
+    const candidates = root.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+    let prevBtn = null;
+    let nextBtn = null;
+
+    for (const btn of candidates) {
+      if (!isButtonUsable(btn, root)) continue;
+      if (excludeReplies && btn.closest('section, [data-testid="primaryColumn"]')) continue;
+      const label = btn.getAttribute('aria-label') || '';
+      if (!prevBtn && PREV_LABEL_RE.test(label)) prevBtn = btn;
+      if (!nextBtn && NEXT_LABEL_RE.test(label)) nextBtn = btn;
+      if (prevBtn && nextBtn) break;
+    }
+    return { prevBtn, nextBtn };
+  }
+
+  function findCarouselWrapper(btn, article) {
+    let cur = btn.parentElement;
+    while (cur && cur !== article) {
+      const rect = cur.getBoundingClientRect();
+      const hasMedia = cur.querySelector(MEDIA_ITEM_SELECTOR);
+      if (hasMedia && rect.width > 180 && rect.height > 120) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function resolveMediaContext(target) {
+    if (!(target instanceof Element)) return null;
+
+    const dialog = target.closest('[role="dialog"]');
+    if (dialog && /\/(photo|video)\/\d+/.test(location.pathname)) {
+      if (isInsideScrollablePane(target, dialog)) return null;
+      const { prevBtn, nextBtn } = findNavButtons(dialog, true);
+      if (!prevBtn && !nextBtn) return null;
+      return { type: 'lightbox', root: dialog, mediaBox: dialog, prevBtn, nextBtn };
+    }
+
+    const article = target.closest('article');
+    if (article) {
+      const { prevBtn, nextBtn } = findNavButtons(article, false);
+      const anyBtn = prevBtn || nextBtn;
+      if (!anyBtn) return null;
+      const wrapper = findCarouselWrapper(anyBtn, article);
+      if (wrapper && wrapper.contains(target)) {
+        return { type: 'inline', root: article, mediaBox: wrapper, prevBtn, nextBtn };
+      }
+    }
+
+    return null;
+  }
+
+  function isInEdgeZone(clientX, el) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return false;
+    const relX = (clientX - rect.left) / rect.width;
+    return relX <= CONFIG.edgeZoneRatio || relX >= 1 - CONFIG.edgeZoneRatio;
+  }
+
+  function normalizeDelta(raw, deltaMode) {
+    if (deltaMode === 1) return raw * 33;
+    if (deltaMode === 2) return raw * 300;
+    return raw;
+  }
+
+  // ==================== Double-Scroll Edge Release ====================
+  function shouldReleaseAtEdge(ctx, target, dir, absDelta, now) {
+    if (edgeGate.root === ctx.root && edgeGate.dir === dir && now < edgeGate.unlockedUntil) {
+      return true;
+    }
+
+    if (absDelta < 75 && now - lastSwitchAt < 180) {
+      return false;
+    }
+
+    const isSameEdge =
+      edgeGate.root === ctx.root &&
+      edgeGate.dir === dir &&
+      now - edgeGate.lastHitAt <= CONFIG.edgeGateTimeoutMs;
+
+    if (!isSameEdge) {
+      edgeGate.root = ctx.root;
+      edgeGate.dir = dir;
+      edgeGate.hits = 1;
+      edgeGate.lastEventAt = now;
+      edgeGate.lastHitAt = now;
+    } else {
+      const gapSinceLastEvent = now - edgeGate.lastEventAt;
+      const gapSinceLastHit = now - edgeGate.lastHitAt;
+      edgeGate.lastEventAt = now;
+
+      const isNewRoll = absDelta >= 75 ? gapSinceLastHit >= 45 : gapSinceLastEvent >= 120;
+      if (isNewRoll) {
+        edgeGate.hits += 1;
+        edgeGate.lastHitAt = now;
+      }
+    }
+
+    if (edgeGate.hits >= Math.max(1, CONFIG.edgeReleaseRolls)) {
+      edgeGate.unlockedUntil = now + 500;
+      resetGesture();
+      resetCarouselState();
+      clearClickQueue();
+      hideHint();
+      return true;
+    }
+
+    flashEdgeRim(ctx, target, dir);
+    return false;
+  }
+
+  // ==================== Amplitude-Based Step Calculation ====================
+  function computeWheelSteps(normDelta, dir, now) {
+    const absDelta = Math.abs(normDelta);
+    const dt = now - gesture.lastAt;
+
+    if (dt > 220 || gesture.dir !== dir) {
+      gesture.dir = dir;
+      gesture.accum = 0;
+      gesture.emittedSteps = 0;
+      gesture.isSmooth = absDelta < 75;
+    } else if (absDelta < 75) {
+      gesture.isSmooth = true;
+    }
+    gesture.lastAt = now;
+
+    if (!gesture.isSmooth) {
+      if (gesture.discreteUnit === 0 || absDelta < gesture.discreteUnit) {
+        gesture.discreteUnit = Math.max(80, absDelta);
+      }
+      const unit = gesture.discreteUnit;
+      const steps = absDelta <= unit * 1.65 ? 1 : Math.min(4, Math.round(absDelta / unit));
+      gesture.emittedSteps += steps;
+      return steps;
+    }
+
+    gesture.accum += absDelta;
+    let targetTotal = 0;
+    if (gesture.accum >= CONFIG.smoothFirstDelta) {
+      targetTotal = 1 + Math.floor((gesture.accum - CONFIG.smoothFirstDelta) / CONFIG.smoothExtraDelta);
+    }
+
+    const deltaSteps = targetTotal - gesture.emittedSteps;
+    if (deltaSteps > 0) {
+      gesture.emittedSteps = targetTotal;
+      return deltaSteps;
+    }
+    return 0;
+  }
+
+  // ==================== Multi-Step Carousel & Lightbox Engine ====================
+  function scrollInlineToIndex(ctx, scroller, cards, dir, nextIndex, target) {
+    const now = Date.now();
+    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+
+    let targetLeft;
+    if (nextIndex <= 0) {
+      targetLeft = 0;
+    } else if (nextIndex >= cards.length - 1) {
+      targetLeft = maxScroll;
+    } else {
+      const targetEl = cards[nextIndex].el;
+      const snapAlign = window.getComputedStyle(targetEl).scrollSnapAlign || '';
+      if (snapAlign.includes('center')) {
+        const anchorRect = (ctx.mediaBox || scroller).getBoundingClientRect();
+        const anchorCenterX = anchorRect.left + anchorRect.width / 2;
+        const cardRect = targetEl.getBoundingClientRect();
+        const cardCenterX = cardRect.left + cardRect.width / 2;
+        targetLeft = Math.max(0, Math.min(maxScroll, scroller.scrollLeft + (cardCenterX - anchorCenterX)));
+      } else {
+        const card0Left = cards[0].el.getBoundingClientRect().left;
+        const targetCardLeft = targetEl.getBoundingClientRect().left;
+        targetLeft = Math.max(0, Math.min(maxScroll, targetCardLeft - card0Left));
+      }
+    }
+
+    const beforeLeft = scroller.scrollLeft;
+    activeCarousel.scroller = scroller;
+    activeCarousel.targetIndex = nextIndex;
+    activeCarousel.totalCards = cards.length;
+    activeCarousel.expiresAt = now + 600;
+
+    scroller.scrollTo({ left: targetLeft, behavior: 'smooth' });
+    lastSwitchAt = now;
+    resetEdgeGate();
+
+    showHint(ctx, target, dir);
+    if (CONFIG.hintStyle === 'arrows') {
+      setTimeout(() => showHint(ctx, target, 0), 180);
+    }
+
+    if (Math.abs(targetLeft - beforeLeft) > 12 && scroller.dataset.xWheelScroller !== '1') {
+      setTimeout(() => {
+        if (scroller.isConnected && Math.abs(scroller.scrollLeft - beforeLeft) < 2) {
+          scroller.dataset.xWheelScroller = '0';
+          resetCarouselState();
+          enqueueInlineButtonSteps(ctx, dir, 1, target);
+        }
+      }, 70);
+    }
+  }
+
+  function enqueueInlineButtonSteps(ctx, dir, steps, target) {
+    if (clickQueue.root !== ctx.root || clickQueue.dir !== dir) {
+      clearClickQueue();
+      clickQueue.ctx = ctx;
+      clickQueue.root = ctx.root;
+      clickQueue.dir = dir;
+    }
+    clickQueue.remaining += steps;
+
+    if (clickQueue.busy) return;
+
+    function runStep() {
+      if (clickQueue.remaining <= 0 || !ctx.root.isConnected) {
+        clearClickQueue();
+        return;
+      }
+
+      const { prevBtn, nextBtn } = findNavButtons(ctx.root, false);
+      const targetBtn = dir > 0 ? nextBtn : prevBtn;
+      if (!targetBtn) {
+        clearClickQueue();
+        return;
+      }
+
+      const cards = getPhotoCards(ctx);
+      const startPicked = pickActiveCard(ctx, null, cards);
+      const startIndex = startPicked ? startPicked.index : 0;
+      const trackEl = cards[0]?.el || null;
+      const startLeft = trackEl ? trackEl.getBoundingClientRect().left : 0;
+
+      const candSnapshots = getScrollCandidates(ctx, cards).map((c) => ({
+        el: c.el,
+        before: c.el.scrollLeft,
+      }));
+
+      clickQueue.busy = true;
+      clickQueue.remaining -= 1;
+      targetBtn.click();
+      lastSwitchAt = Date.now();
+      resetEdgeGate();
+      showHint(ctx, target, dir);
+
+      const stepStartTime = performance.now();
+      let prevLeft = startLeft;
+      let moved = false;
+      let stableFrames = 0;
+
+      function watchSlide(now) {
+        if (!clickQueue.busy || clickQueue.root !== ctx.root || !ctx.root.isConnected) {
+          return;
+        }
+
+        const elapsed = now - stepStartTime;
+
+        if (elapsed >= 70 && clickQueue.remaining > 0) {
+          for (const snap of candSnapshots) {
+            if (snap.el.isConnected && Math.abs(snap.el.scrollLeft - snap.before) > 5) {
+              snap.el.dataset.xWheelScroller = '1';
+              const rem = clickQueue.remaining;
+              clearClickQueue();
+              const freshCards = getPhotoCards(ctx);
+              const nextIdx = Math.max(0, Math.min(freshCards.length - 1, startIndex + dir * (1 + rem)));
+              scrollInlineToIndex(ctx, snap.el, freshCards, dir, nextIdx, target);
+              return;
+            }
+          }
+        }
+
+        if (trackEl && trackEl.isConnected) {
+          const curLeft = trackEl.getBoundingClientRect().left;
+          if (Math.abs(curLeft - startLeft) > 15) moved = true;
+          if (moved && Math.abs(curLeft - prevLeft) < 0.6) {
+            stableFrames += 1;
+          } else {
+            stableFrames = 0;
+          }
+          prevLeft = curLeft;
+        }
+
+        const settled = (moved && stableFrames >= 2 && elapsed >= 120) || elapsed >= 380;
+        if (settled) {
+          clickQueue.busy = false;
+          clickQueue.rafId = 0;
+          if (CONFIG.hintStyle === 'arrows') showHint(ctx, target, 0);
+          if (clickQueue.remaining > 0) {
+            runStep();
+          } else {
+            clearClickQueue();
+          }
+          return;
+        }
+
+        clickQueue.rafId = requestAnimationFrame(watchSlide);
+      }
+
+      clickQueue.rafId = requestAnimationFrame(watchSlide);
+    }
+
+    runStep();
+  }
+
+  function enqueueLightboxSteps(ctx, dir, steps) {
+    if (clickQueue.root !== ctx.root || clickQueue.dir !== dir) {
+      clearClickQueue();
+      clickQueue.ctx = ctx;
+      clickQueue.root = ctx.root;
+      clickQueue.dir = dir;
+    }
+    clickQueue.remaining += steps;
+
+    function runNext() {
+      clickQueue.timer = null;
+      if (clickQueue.remaining <= 0 || !ctx.root.isConnected) {
+        clearClickQueue();
+        return;
+      }
+
+      const { prevBtn, nextBtn } = findNavButtons(ctx.root, true);
+      const targetBtn = dir > 0 ? nextBtn : prevBtn;
+      if (!targetBtn) {
+        clearClickQueue();
+        return;
+      }
+
+      clickQueue.remaining -= 1;
+      targetBtn.click();
+      lastSwitchAt = Date.now();
+
+      if (clickQueue.remaining > 0) {
+        clickQueue.timer = setTimeout(runNext, 55);
+      } else {
+        clearClickQueue();
+      }
+    }
+
+    if (!clickQueue.timer) {
+      runNext();
+    }
+  }
+
+  function executeSteps(ctx, dir, steps, target) {
+    const now = Date.now();
+
+    if (ctx.type === 'lightbox') {
+      const { prevBtn, nextBtn } = findNavButtons(ctx.root, true);
+      if (!(dir > 0 ? nextBtn : prevBtn)) return 'edge';
+      enqueueLightboxSteps(ctx, dir, steps);
+      return 'switched';
+    }
+
+    const cards = getPhotoCards(ctx);
+    const scroller = findVerifiedScroller(ctx, cards);
+
+    if (scroller && cards.length >= 2) {
+      const isContinuing = activeCarousel.scroller === scroller && now < activeCarousel.expiresAt;
+      let currentIndex;
+      if (isContinuing) {
+        currentIndex = activeCarousel.targetIndex;
+      } else {
+        const picked = pickActiveCard(ctx, null, cards);
+        currentIndex = picked ? picked.index : 0;
+      }
+
+      const nextIndex = Math.max(0, Math.min(cards.length - 1, currentIndex + dir * steps));
+      const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+      const canStillNudge =
+        (dir > 0 && maxScroll - scroller.scrollLeft > 10) ||
+        (dir < 0 && scroller.scrollLeft > 10);
+
+      if (nextIndex === currentIndex && !canStillNudge) {
+        return 'edge';
+      }
+
+      scrollInlineToIndex(ctx, scroller, cards, dir, nextIndex, target);
+      return 'switched';
+    }
+
+    const { prevBtn, nextBtn } = findNavButtons(ctx.root, false);
+    if (!(dir > 0 ? nextBtn : prevBtn)) return 'edge';
+    enqueueInlineButtonSteps(ctx, dir, steps, target);
+    return 'switched';
+  }
+
+  // ==================== Event Listeners ====================
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (window.scrollY !== lastScrollY) {
+        lastScrollY = window.scrollY;
+        lastPageScrollAt = Date.now();
+        resetGesture();
+        resetCarouselState();
+        resetEdgeGate();
+        clearClickQueue();
+        hideHint();
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener(
+    'scroll',
+    (e) => {
+      if (
+        e.target === document ||
+        e.target === document.documentElement ||
+        e.target === document.body
+      ) {
+        return;
+      }
+      if (
+        CONFIG.hintStyle === 'rim' &&
+        activeRimCtx &&
+        activeRimCtx.root &&
+        activeRimCtx.root.isConnected &&
+        activeRimCtx.root.contains(e.target)
+      ) {
+        const active = pickActiveCard(activeRimCtx, null);
+        if (active) renderRimOnCard(active.card, activeRimCtx.root, 0);
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!CONFIG.enablePureWheelInline || CONFIG.hintStyle === 'none') return;
+      if (trackRafId || clickQueue.busy) return;
+      const ctx = resolveMediaContext(e.target);
+      if (
+        ctx &&
+        ctx.type === 'inline' &&
+        Date.now() - lastPageScrollAt >= CONFIG.scrollCooldownMs &&
+        (!CONFIG.edgeZoneOnly || isInEdgeZone(e.clientX, ctx.mediaBox))
+      ) {
+        showHint(ctx, e.target, 0);
+      } else {
+        hideHint();
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      const ctx = resolveMediaContext(e.target);
+      if (!ctx) return;
+
+      const now = Date.now();
+      const isHorizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0;
+      let mode = null;
+
+      if (ctx.type === 'lightbox' && CONFIG.enableLightboxDirectWheel) {
+        mode = 'lightbox';
+      } else if (ctx.type === 'inline') {
+        if (CONFIG.enableShiftWheel && e.shiftKey) {
+          mode = 'shift_wheel';
+        } else if (CONFIG.enableHorizontalWheel && isHorizontal) {
+          mode = 'horizontal_wheel';
+        } else if (CONFIG.enablePureWheelInline) {
+          const feedIdle = now - lastPageScrollAt >= CONFIG.scrollCooldownMs;
+          const zoneOk = !CONFIG.edgeZoneOnly || isInEdgeZone(e.clientX, ctx.mediaBox);
+          if (feedIdle && zoneOk) {
+            mode = 'pure_wheel';
+          }
+        }
+      }
+
+      if (!mode) return;
+
+      const raw = isHorizontal ? e.deltaX : e.deltaY;
+      if (raw === 0) return;
+
+      const normDelta = normalizeDelta(raw, e.deltaMode);
+      const absDelta = Math.abs(normDelta);
+      const dir = (normDelta > 0 ? 1 : -1) * (CONFIG.invertDirection ? -1 : 1);
+
+      if (mode === 'pure_wheel') {
+        const hasQueueInSameDir =
+          clickQueue.root === ctx.root && clickQueue.dir === dir && clickQueue.remaining > 0;
+        const hasTarget = dir > 0 ? Boolean(ctx.nextBtn) : Boolean(ctx.prevBtn);
+        const atCarouselBoundary =
+          activeCarousel.scroller &&
+          activeCarousel.scroller.isConnected &&
+          ctx.root.contains(activeCarousel.scroller) &&
+          now < activeCarousel.expiresAt &&
+          activeCarousel.totalCards > 0 &&
+          ((dir > 0 && activeCarousel.targetIndex >= activeCarousel.totalCards - 1) ||
+            (dir < 0 && activeCarousel.targetIndex <= 0));
+
+        if ((!hasTarget || atCarouselBoundary) && !hasQueueInSameDir) {
+          if (shouldReleaseAtEdge(ctx, e.target, dir, absDelta, now)) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (clickQueue.root === ctx.root && clickQueue.dir !== 0 && clickQueue.dir !== dir) {
+        clearClickQueue();
+      }
+
+      const steps = computeWheelSteps(normDelta, dir, now);
+      if (steps <= 0) return;
+
+      const result = executeSteps(ctx, dir, steps, e.target);
+      if (result === 'edge') {
+        resetGesture();
+      }
+    },
+    { passive: false, capture: true }
+  );
+})();
