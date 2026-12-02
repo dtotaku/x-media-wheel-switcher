@@ -151,7 +151,7 @@
     accum: 0,
     emittedSteps: 0,
     isSmooth: false,
-    discreteUnit: 0,
+    discreteSamples: [],
   };
 
   function resetGesture() {
@@ -254,6 +254,16 @@
 
   const prevRing = createArrowRing();
   const nextRing = createArrowRing();
+
+  const lightboxEdgeEl = document.createElement('div');
+  Object.assign(lightboxEdgeEl.style, {
+    position: 'fixed',
+    zIndex: '10000',
+    pointerEvents: 'none',
+    opacity: '0',
+    transition: 'opacity 0.18s ease',
+  });
+  let lightboxEdgeTimer = null;
 
   function mountIfNeeded(el) {
     if (!el.isConnected && document.body) {
@@ -524,17 +534,80 @@
   }
 
   function flashEdgeRim(ctx, target, dir) {
-    if (CONFIG.hintStyle !== 'rim') return;
-    if (activeRimCtx !== ctx) {
-      showHint(ctx, target, 0);
+    if (CONFIG.hintStyle === 'none') return;
+    if (CONFIG.hintStyle === 'rim') {
+      if (activeRimCtx !== ctx) {
+        showHint(ctx, target, 0);
+      }
+      clearTimeout(pulseTimer);
+      rimEl.style.borderColor = 'rgba(29, 155, 240, 0.35)';
+      if (dir > 0) rimEl.style.borderRightColor = 'rgba(255, 255, 255, 0.92)';
+      if (dir < 0) rimEl.style.borderLeftColor = 'rgba(255, 255, 255, 0.92)';
+      pulseTimer = setTimeout(() => {
+        rimEl.style.borderColor = 'rgba(29, 155, 240, 0.78)';
+      }, 260);
+      return;
     }
-    clearTimeout(pulseTimer);
-    rimEl.style.borderColor = 'rgba(29, 155, 240, 0.35)';
-    if (dir > 0) rimEl.style.borderRightColor = 'rgba(255, 255, 255, 0.92)';
-    if (dir < 0) rimEl.style.borderLeftColor = 'rgba(255, 255, 255, 0.92)';
-    pulseTimer = setTimeout(() => {
-      rimEl.style.borderColor = 'rgba(29, 155, 240, 0.78)';
-    }, 260);
+    if (CONFIG.hintStyle === 'arrows') {
+      flashBoundaryGlow(ctx.mediaBox.getBoundingClientRect(), dir);
+    }
+  }
+
+  function getLightboxViewerRect(dialog) {
+    const dRect = dialog.getBoundingClientRect();
+    const sidebar = dialog.querySelector('section, [data-testid="primaryColumn"]');
+    if (sidebar && isVisible(sidebar)) {
+      const sRect = sidebar.getBoundingClientRect();
+      if (sRect.left > dRect.left + 160) {
+        return {
+          left: dRect.left,
+          top: dRect.top,
+          right: sRect.left,
+          bottom: dRect.bottom,
+          width: sRect.left - dRect.left,
+          height: dRect.height,
+        };
+      }
+    }
+    return dRect;
+  }
+
+  function flashBoundaryGlow(rect, dir) {
+    if (CONFIG.hintStyle === 'none' || !rect || rect.width <= 0 || rect.height <= 0) return;
+    mountIfNeeded(lightboxEdgeEl);
+    const glowW = Math.min(36, Math.max(18, Math.round(rect.width * 0.04)));
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const height = Math.max(0, bottom - top);
+    if (height <= 0) return;
+
+    lightboxEdgeEl.style.top = `${top}px`;
+    lightboxEdgeEl.style.height = `${height}px`;
+    lightboxEdgeEl.style.width = `${glowW}px`;
+    if (dir > 0) {
+      lightboxEdgeEl.style.left = `${Math.max(0, rect.right - glowW)}px`;
+      lightboxEdgeEl.style.background =
+        'linear-gradient(270deg, rgba(255, 255, 255, 0.34), rgba(29, 155, 240, 0.14) 45%, transparent)';
+      lightboxEdgeEl.style.borderRight = '3px solid rgba(255, 255, 255, 0.85)';
+      lightboxEdgeEl.style.borderLeft = 'none';
+    } else {
+      lightboxEdgeEl.style.left = `${Math.max(0, rect.left)}px`;
+      lightboxEdgeEl.style.background =
+        'linear-gradient(90deg, rgba(255, 255, 255, 0.34), rgba(29, 155, 240, 0.14) 45%, transparent)';
+      lightboxEdgeEl.style.borderLeft = '3px solid rgba(255, 255, 255, 0.85)';
+      lightboxEdgeEl.style.borderRight = 'none';
+    }
+
+    clearTimeout(lightboxEdgeTimer);
+    lightboxEdgeEl.style.opacity = '1';
+    lightboxEdgeTimer = setTimeout(() => {
+      lightboxEdgeEl.style.opacity = '0';
+    }, 240);
+  }
+
+  function flashLightboxEdge(ctx, dir) {
+    if (CONFIG.hintStyle === 'none' || !ctx || ctx.type !== 'lightbox') return;
+    flashBoundaryGlow(getLightboxViewerRect(ctx.root), dir);
   }
 
   function trackSlideSmoothly(ctx, pulseDir, durationMs = 700) {
@@ -579,10 +652,11 @@
   }
 
   function showHint(ctx, target, pulseDir = 0) {
-    if (!CONFIG.enabled || CONFIG.hintStyle === 'none' || !ctx || ctx.type !== 'inline') return;
-    activeHintCtx = ctx;
+    if (!CONFIG.enabled || CONFIG.hintStyle === 'none' || !ctx) return;
 
     if (CONFIG.hintStyle === 'rim') {
+      if (ctx.type !== 'inline') return;
+      activeHintCtx = ctx;
       activeRimCtx = ctx;
       if (pulseDir !== 0) {
         trackSlideSmoothly(ctx, pulseDir);
@@ -596,10 +670,16 @@
     }
 
     if (CONFIG.hintStyle === 'arrows') {
+      activeHintCtx = ctx;
+      activeRimCtx = null;
       clearTimeout(pulseTimer);
-      const { prevBtn, nextBtn } = findNavButtons(ctx.root, false);
+      const { prevBtn, nextBtn } = findNavButtons(ctx.root, ctx.type === 'lightbox');
       placeRing(prevRing, prevBtn, ctx.root, pulseDir < 0);
       placeRing(nextRing, nextBtn, ctx.root, pulseDir > 0);
+      if (!prevBtn && !nextBtn) {
+        activeHintCtx = null;
+        return;
+      }
       if (pulseDir !== 0) {
         pulseTimer = setTimeout(() => {
           prevRing.style.transform = 'scale(1)';
@@ -607,6 +687,32 @@
         }, 160);
       }
     }
+  }
+
+  function syncActiveHintPosition() {
+    if (!CONFIG.enabled || CONFIG.hintStyle === 'none' || !activeHintCtx) return;
+    if (!activeHintCtx.root || !activeHintCtx.root.isConnected) {
+      hideHint();
+      return;
+    }
+    if (CONFIG.hintStyle === 'rim' && activeRimCtx === activeHintCtx) {
+      const active = pickActiveCard(activeRimCtx, null);
+      if (active) renderRimOnCard(active.card, activeRimCtx.root, 0);
+      return;
+    }
+    if (CONFIG.hintStyle === 'arrows') {
+      const { prevBtn, nextBtn } = findNavButtons(activeHintCtx.root, activeHintCtx.type === 'lightbox');
+      placeRing(prevRing, prevBtn, activeHintCtx.root, false);
+      placeRing(nextRing, nextBtn, activeHintCtx.root, false);
+    }
+  }
+
+  function scheduleHintSync() {
+    if (scrollSyncRafId || !activeHintCtx) return;
+    scrollSyncRafId = requestAnimationFrame(() => {
+      scrollSyncRafId = 0;
+      syncActiveHintPosition();
+    });
   }
 
   function hideHint() {
@@ -624,14 +730,19 @@
       scrollSyncRafId = 0;
     }
     clearTimeout(pulseTimer);
+    clearTimeout(lightboxEdgeTimer);
     clipBox.style.opacity = '0';
     prevRing.style.opacity = '0';
     nextRing.style.opacity = '0';
+    lightboxEdgeEl.style.opacity = '0';
   }
 
   // ==================== DOM Helpers ====================
-  function isPotentialInlineMediaTarget(target) {
+  function isPotentialMediaTarget(target) {
     if (!(target instanceof Element)) return false;
+    if (CONFIG.hintStyle === 'arrows' && /\/(photo|video)\/\d+/.test(location.pathname)) {
+      if (target.closest('[role="dialog"]')) return true;
+    }
     if (target.closest(MEDIA_ITEM_SELECTOR)) return true;
     const btn = target.closest(NAV_BTN_SELECTOR);
     if (btn) {
@@ -772,6 +883,33 @@
   }
 
   // ==================== Amplitude-Based Step Calculation ====================
+  function resolveDiscreteUnit(absDelta, dt) {
+    const clamped = Math.max(80, Math.min(260, absDelta));
+    // Re-seed rolling baseline after a long idle period (adapts if mouse/OS settings change)
+    if (dt > 5000) {
+      gesture.discreteSamples = [clamped];
+      return clamped;
+    }
+
+    const samples = gesture.discreteSamples;
+    if (samples.length === 0) {
+      samples.push(clamped);
+      return clamped;
+    }
+
+    const sorted = [...samples].sort((a, b) => a - b);
+    const currentMedian = sorted[Math.floor(sorted.length / 2)];
+
+    // Add normal single-notch-scale ticks to rolling 5-sample median; ignore mid-burst acceleration spikes
+    if (absDelta <= currentMedian * 1.65 || samples.length < 3) {
+      samples.push(clamped);
+      if (samples.length > 5) samples.shift();
+    }
+
+    const updated = [...samples].sort((a, b) => a - b);
+    return updated[Math.floor(updated.length / 2)];
+  }
+
   function computeWheelSteps(normDelta, dir, now) {
     const absDelta = Math.abs(normDelta);
     const dt = now - gesture.lastAt;
@@ -787,10 +925,7 @@
     gesture.lastAt = now;
 
     if (!gesture.isSmooth) {
-      if (gesture.discreteUnit === 0 || absDelta < gesture.discreteUnit) {
-        gesture.discreteUnit = Math.max(80, absDelta);
-      }
-      const unit = gesture.discreteUnit;
+      const unit = resolveDiscreteUnit(absDelta, dt);
       const steps = absDelta <= unit * 1.65 ? 1 : Math.min(4, Math.round(absDelta / unit));
       gesture.emittedSteps += steps;
       return steps;
@@ -1022,6 +1157,7 @@
       clickQueue.busy = true;
       targetBtn.click();
       lastSwitchAt = Date.now();
+      if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, dir);
 
       let attemptStart = performance.now();
       let advancedAt = 0;
@@ -1066,6 +1202,7 @@
             clickQueue.rafId = 0;
             clickQueue.remaining -= 1;
             lastSwitchAt = Date.now();
+            if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, 0);
             if (clickQueue.remaining > 0) {
               runStep();
             } else {
@@ -1079,6 +1216,8 @@
             const retryBtn = dir > 0 ? freshBtns.nextBtn : freshBtns.prevBtn;
             if (!retryBtn) {
               clearClickQueue();
+              flashLightboxEdge(ctx, dir);
+              if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, 0);
               return;
             }
             retries += 1;
@@ -1105,7 +1244,11 @@
 
     if (ctx.type === 'lightbox') {
       const { prevBtn, nextBtn } = findNavButtons(ctx.root, true);
-      if (!(dir > 0 ? nextBtn : prevBtn)) return 'edge';
+      if (!(dir > 0 ? nextBtn : prevBtn)) {
+        flashLightboxEdge(ctx, dir);
+        if (CONFIG.hintStyle === 'arrows') showHint(ctx, null, 0);
+        return 'edge';
+      }
       enqueueLightboxSteps(ctx, dir, steps);
       return 'switched';
     }
@@ -1184,39 +1327,52 @@
     (e) => {
       if (
         !CONFIG.enabled ||
-        CONFIG.hintStyle !== 'rim' ||
-        !activeRimCtx ||
-        !activeRimCtx.root ||
-        !activeRimCtx.root.isConnected ||
+        CONFIG.hintStyle === 'none' ||
+        !activeHintCtx ||
+        !activeHintCtx.root ||
+        !activeHintCtx.root.isConnected ||
         e.target === document ||
         e.target === document.documentElement ||
         e.target === document.body
       ) {
         return;
       }
-      if (!activeRimCtx.root.contains(e.target)) return;
-      if (!scrollSyncRafId) {
-        scrollSyncRafId = requestAnimationFrame(() => {
-          scrollSyncRafId = 0;
-          if (!CONFIG.enabled || !activeRimCtx || !activeRimCtx.root?.isConnected) return;
-          const active = pickActiveCard(activeRimCtx, null);
-          if (active) renderRimOnCard(active.card, activeRimCtx.root, 0);
-        });
+      if (activeHintCtx.root.contains(e.target) || (e.target instanceof Element && e.target.contains(activeHintCtx.root))) {
+        scheduleHintSync();
       }
     },
     { passive: true, capture: true }
   );
 
+  window.addEventListener('resize', scheduleHintSync, { passive: true });
+  window.addEventListener('blur', hideHint, { passive: true });
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.hidden) hideHint();
+    },
+    { passive: true }
+  );
+
   window.addEventListener(
     'pointermove',
     (e) => {
-      if (!CONFIG.enabled || !CONFIG.enablePureWheelInline || CONFIG.hintStyle === 'none') return;
+      if (!CONFIG.enabled || CONFIG.hintStyle === 'none') return;
+      if (!CONFIG.enablePureWheelInline && !(CONFIG.enableLightboxDirectWheel && CONFIG.hintStyle === 'arrows')) {
+        return;
+      }
       if (trackRafId || clickQueue.busy) return;
 
       const now = Date.now();
-      if (isFeedScrollBusy(now)) return;
-
       const target = e.target;
+      const inLightboxDialog =
+        CONFIG.hintStyle === 'arrows' &&
+        target instanceof Element &&
+        /\/(photo|video)\/\d+/.test(location.pathname) &&
+        Boolean(target.closest('[role="dialog"]'));
+
+      if (!inLightboxDialog && isFeedScrollBusy(now)) return;
+
       if (!CONFIG.edgeZoneOnly) {
         if (target === lastPointerTarget && activeHintCtx && activeHintCtx.root?.isConnected) {
           return;
@@ -1226,7 +1382,7 @@
         }
       }
 
-      if (!isPotentialInlineMediaTarget(target)) {
+      if (!isPotentialMediaTarget(target)) {
         lastPointerTarget = null;
         if (pointerRafId) {
           cancelAnimationFrame(pointerRafId);
@@ -1250,13 +1406,23 @@
             hideHint();
             return;
           }
-          if (isFeedScrollBusy(Date.now())) return;
 
           const ctx = resolveMediaContext(snap.target);
           if (
             ctx &&
             ctx.type === 'inline' &&
+            CONFIG.enablePureWheelInline &&
+            !isFeedScrollBusy(Date.now()) &&
             (!CONFIG.edgeZoneOnly || isInEdgeZone(snap.clientX, ctx.mediaBox))
+          ) {
+            lastPointerTarget = snap.target;
+            lastPointerMissTarget = null;
+            showHint(ctx, snap.target, 0);
+          } else if (
+            ctx &&
+            ctx.type === 'lightbox' &&
+            CONFIG.enableLightboxDirectWheel &&
+            CONFIG.hintStyle === 'arrows'
           ) {
             lastPointerTarget = snap.target;
             lastPointerMissTarget = null;
