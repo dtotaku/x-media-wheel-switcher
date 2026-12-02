@@ -7,6 +7,40 @@ export function normalizeDelta(raw, deltaMode) {
   return raw;
 }
 
+export function buildCarouselStops({ cardOffsets, maxScroll, minGap = 12 }) {
+  if (!Array.isArray(cardOffsets) || cardOffsets.length === 0) return [];
+  const safeMax = Math.max(0, maxScroll);
+  const stops = [];
+
+  for (let i = 0; i < cardOffsets.length; i++) {
+    const raw = i === 0 ? 0 : i === cardOffsets.length - 1 ? safeMax : cardOffsets[i];
+    const left = Math.max(0, Math.min(safeMax, Math.round(raw)));
+    if (stops.length === 0 || left - stops[stops.length - 1].left > minGap) {
+      stops.push({ left, cardIndex: i });
+    }
+  }
+
+  if (stops.length > 0 && safeMax - stops[stops.length - 1].left > minGap) {
+    stops.push({ left: Math.round(safeMax), cardIndex: cardOffsets.length - 1 });
+  }
+
+  return stops;
+}
+
+export function findNearestStopIndex(stops, scrollLeft) {
+  if (!stops || stops.length === 0) return 0;
+  let bestIdx = 0;
+  let bestDist = Math.abs(stops[0].left - scrollLeft);
+  for (let i = 1; i < stops.length; i++) {
+    const dist = Math.abs(stops[i].left - scrollLeft);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 export function createFeedLatch({ supportsScrollEnd, getCooldownMs }) {
   const state = {
     active: false,

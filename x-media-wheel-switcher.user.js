@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Media Wheel Switcher
 // @namespace    https://github.com/dtotaku/x-media-wheel-switcher
-// @version      1.0.2
+// @version      1.0.3
 // @description  Switch multi-image posts and photo lightboxes on X (Twitter) with the mouse wheel — featuring feed momentum lock, amplitude-based stepping, double-scroll edge release, and zero-obstruction border feedback.
 // @author       dtotaku
 // @homepageURL  https://github.com/dtotaku/x-media-wheel-switcher
@@ -28,6 +28,40 @@
     if (deltaMode === 1) return raw * 33;
     if (deltaMode === 2) return raw * 300;
     return raw;
+  }
+
+  function buildCarouselStops({ cardOffsets, maxScroll, minGap = 12 }) {
+    if (!Array.isArray(cardOffsets) || cardOffsets.length === 0) return [];
+    const safeMax = Math.max(0, maxScroll);
+    const stops = [];
+
+    for (let i = 0; i < cardOffsets.length; i++) {
+      const raw = i === 0 ? 0 : i === cardOffsets.length - 1 ? safeMax : cardOffsets[i];
+      const left = Math.max(0, Math.min(safeMax, Math.round(raw)));
+      if (stops.length === 0 || left - stops[stops.length - 1].left > minGap) {
+        stops.push({ left, cardIndex: i });
+      }
+    }
+
+    if (stops.length > 0 && safeMax - stops[stops.length - 1].left > minGap) {
+      stops.push({ left: Math.round(safeMax), cardIndex: cardOffsets.length - 1 });
+    }
+
+    return stops;
+  }
+
+  function findNearestStopIndex(stops, scrollLeft) {
+    if (!stops || stops.length === 0) return 0;
+    let bestIdx = 0;
+    let bestDist = Math.abs(stops[0].left - scrollLeft);
+    for (let i = 1; i < stops.length; i++) {
+      const dist = Math.abs(stops[i].left - scrollLeft);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
   }
 
   function createFeedLatch({ supportsScrollEnd, getCooldownMs }) {
@@ -402,8 +436,9 @@
 
   const activeCarousel = {
     scroller: null,
-    targetIndex: 0,
-    totalCards: 0,
+    targetStopIndex: 0,
+    totalStops: 0,
+    targetCard: null,
     expiresAt: 0,
   };
 
@@ -428,8 +463,9 @@
 
   function resetCarouselState() {
     activeCarousel.scroller = null;
-    activeCarousel.targetIndex = 0;
-    activeCarousel.totalCards = 0;
+    activeCarousel.targetStopIndex = 0;
+    activeCarousel.totalStops = 0;
+    activeCarousel.targetCard = null;
     activeCarousel.expiresAt = 0;
   }
 
@@ -683,6 +719,26 @@
     return (visW * visH) / (r.width * r.height);
   }
 
+  function computeCarouselStops(scroller, cards) {
+    if (!scroller || !cards || cards.length === 0) return [];
+    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    const scrollerRect = scroller.getBoundingClientRect();
+    const scrollerCenterX = scrollerRect.left + scrollerRect.width / 2;
+    const card0Left = cards[0].el.getBoundingClientRect().left;
+
+    const cardOffsets = cards.map((card) => {
+      const snapAlign = window.getComputedStyle(card.el).scrollSnapAlign || '';
+      const r = card.el.getBoundingClientRect();
+      if (snapAlign.includes('center')) {
+        const cardCenterX = r.left + r.width / 2;
+        return scroller.scrollLeft + (cardCenterX - scrollerCenterX);
+      }
+      return r.left - card0Left;
+    });
+
+    return buildCarouselStops({ cardOffsets, maxScroll });
+  }
+
   function pickActiveCard(ctx, target, cardsOverride = null) {
     const cards = cardsOverride || getPhotoCards(ctx);
     if (cards.length === 0) return null;
@@ -702,6 +758,26 @@
       const hovered = scored.find((s) => s.card.el.contains(target));
       if (hovered && hovered.ratio >= 0.85) {
         return hovered;
+      }
+    }
+
+    if (
+      !target &&
+      activeCarousel.targetCard?.el?.isConnected &&
+      Date.now() < activeCarousel.expiresAt &&
+      ctx.root?.contains(activeCarousel.targetCard.el)
+    ) {
+      const match = scored.find((s) => s.card.el === activeCarousel.targetCard.el);
+      if (match) return match;
+    }
+
+    const scroller = findVerifiedScroller(ctx, cards);
+    if (!target && scroller) {
+      const stops = computeCarouselStops(scroller, cards);
+      if (stops.length > 0) {
+        const stopIdx = findNearestStopIndex(stops, scroller.scrollLeft);
+        const cardIdx = stops[stopIdx].cardIndex;
+        if (scored[cardIdx]) return scored[cardIdx];
       }
     }
 
@@ -1089,38 +1165,16 @@
   }
 
   // ==================== Multi-Step Carousel & Lightbox Engine ====================
-  function scrollInlineToIndex(ctx, scroller, cards, dir, nextIndex, target) {
+  function scrollInlineToStop(ctx, scroller, cards, stops, dir, nextStopIndex, target) {
     const now = Date.now();
-    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-
-    let targetLeft;
-    if (nextIndex <= 0) {
-      targetLeft = 0;
-    } else if (nextIndex >= cards.length - 1) {
-      targetLeft = maxScroll;
-    } else {
-      const targetEl = cards[nextIndex].el;
-      const snapAlign = window.getComputedStyle(targetEl).scrollSnapAlign || '';
-      if (snapAlign.includes('center')) {
-        const anchorRect = scroller.getBoundingClientRect();
-        const anchorCenterX = anchorRect.left + anchorRect.width / 2;
-        const cardRect = targetEl.getBoundingClientRect();
-        const cardCenterX = cardRect.left + cardRect.width / 2;
-        targetLeft = Math.max(
-          0,
-          Math.min(maxScroll, scroller.scrollLeft + (cardCenterX - anchorCenterX))
-        );
-      } else {
-        const card0Left = cards[0].el.getBoundingClientRect().left;
-        const targetCardLeft = targetEl.getBoundingClientRect().left;
-        targetLeft = Math.max(0, Math.min(maxScroll, targetCardLeft - card0Left));
-      }
-    }
-
+    const targetStop = stops[nextStopIndex];
+    const targetLeft = targetStop.left;
     const beforeLeft = scroller.scrollLeft;
+
     activeCarousel.scroller = scroller;
-    activeCarousel.targetIndex = nextIndex;
-    activeCarousel.totalCards = cards.length;
+    activeCarousel.targetStopIndex = nextStopIndex;
+    activeCarousel.totalStops = stops.length;
+    activeCarousel.targetCard = cards[targetStop.cardIndex] || null;
     activeCarousel.expiresAt = now + 600;
 
     scroller.scrollTo({ left: targetLeft, behavior: 'smooth' });
@@ -1168,8 +1222,6 @@
       }
 
       const cards = getPhotoCards(ctx);
-      const startPicked = pickActiveCard(ctx, null, cards);
-      const startIndex = startPicked ? startPicked.index : 0;
       const trackEl = cards[0]?.el || null;
       const startLeft = trackEl ? trackEl.getBoundingClientRect().left : 0;
 
@@ -1204,11 +1256,15 @@
               const rem = clickQueue.remaining;
               clearClickQueue();
               const freshCards = getPhotoCards(ctx);
-              const nextIdx = Math.max(
-                0,
-                Math.min(freshCards.length - 1, startIndex + dir * (1 + rem))
-              );
-              scrollInlineToIndex(ctx, snap.el, freshCards, dir, nextIdx, target);
+              const stops = computeCarouselStops(snap.el, freshCards);
+              if (stops.length >= 2) {
+                const startStopIdx = findNearestStopIndex(stops, snap.before);
+                const nextStopIdx = Math.max(
+                  0,
+                  Math.min(stops.length - 1, startStopIdx + dir * (1 + rem))
+                );
+                scrollInlineToStop(ctx, snap.el, freshCards, stops, dir, nextStopIdx, target);
+              }
               return;
             }
           }
@@ -1443,26 +1499,29 @@
     const scroller = findVerifiedScroller(ctx, cards);
 
     if (scroller && cards.length >= 2) {
-      const isContinuing = activeCarousel.scroller === scroller && now < activeCarousel.expiresAt;
-      let currentIndex;
-      if (isContinuing) {
-        currentIndex = activeCarousel.targetIndex;
-      } else {
-        const picked = pickActiveCard(ctx, null, cards);
-        currentIndex = picked ? picked.index : 0;
+      const stops = computeCarouselStops(scroller, cards);
+      if (stops.length >= 2) {
+        const isContinuing =
+          activeCarousel.scroller === scroller &&
+          now < activeCarousel.expiresAt &&
+          activeCarousel.totalStops === stops.length;
+        const currentStopIndex = isContinuing
+          ? activeCarousel.targetStopIndex
+          : findNearestStopIndex(stops, scroller.scrollLeft);
+
+        const nextStopIndex = Math.max(0, Math.min(stops.length - 1, currentStopIndex + dir * steps));
+        const targetStop = stops[nextStopIndex];
+
+        if (
+          nextStopIndex === currentStopIndex &&
+          Math.abs(targetStop.left - scroller.scrollLeft) <= 10
+        ) {
+          return 'edge';
+        }
+
+        scrollInlineToStop(ctx, scroller, cards, stops, dir, nextStopIndex, target);
+        return 'switched';
       }
-
-      const nextIndex = Math.max(0, Math.min(cards.length - 1, currentIndex + dir * steps));
-      const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-      const canStillNudge =
-        (dir > 0 && maxScroll - scroller.scrollLeft > 10) || (dir < 0 && scroller.scrollLeft > 10);
-
-      if (nextIndex === currentIndex && !canStillNudge) {
-        return 'edge';
-      }
-
-      scrollInlineToIndex(ctx, scroller, cards, dir, nextIndex, target);
-      return 'switched';
     }
 
     const { prevBtn, nextBtn } = findNavButtons(ctx.root, false);
@@ -1699,9 +1758,9 @@
           activeCarousel.scroller.isConnected &&
           ctx.root.contains(activeCarousel.scroller) &&
           now < activeCarousel.expiresAt &&
-          activeCarousel.totalCards > 0 &&
-          ((dir > 0 && activeCarousel.targetIndex >= activeCarousel.totalCards - 1) ||
-            (dir < 0 && activeCarousel.targetIndex <= 0));
+          activeCarousel.totalStops > 0 &&
+          ((dir > 0 && activeCarousel.targetStopIndex >= activeCarousel.totalStops - 1) ||
+            (dir < 0 && activeCarousel.targetStopIndex <= 0));
 
         if ((!hasTarget || atCarouselBoundary) && !hasQueueInSameDir) {
           if (shouldReleaseAtEdge(ctx, e.target, dir, absDelta, now)) {

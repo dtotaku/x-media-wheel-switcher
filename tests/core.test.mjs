@@ -4,6 +4,8 @@ import {
   PREV_LABEL_RE,
   NEXT_LABEL_RE,
   normalizeDelta,
+  buildCarouselStops,
+  findNearestStopIndex,
   createFeedLatch,
   createGestureTracker,
   createEdgeGate,
@@ -230,4 +232,44 @@ test('feedLatch fallback & gesture reversal: respects cooldown without scrollend
   // Immediate direction reversal resets accumulation cleanly
   assert.equal(tracker.computeSteps(-40, -1, 1080), 0);
   assert.equal(tracker.computeSteps(-50, -1, 1100), 1);
+});
+
+test('carousel stops: steps 1 photo at a time on narrow/portrait carousels and deduplicates maxScroll & siblings', () => {
+  // 4-photo Legacy X carousel (W=339, cw=598, maxScroll=878) including duplicate sibling offsets
+  const stops4 = buildCarouselStops({
+    cardOffsets: [0, 0, 346, 346, 693, 693, 1039, 1039],
+    maxScroll: 878,
+  });
+  assert.deepEqual(
+    stops4.map((s) => s.left),
+    [0, 346, 693, 878]
+  );
+  assert.equal(findNearestStopIndex(stops4, 0), 0);
+  assert.equal(findNearestStopIndex(stops4, 346), 1);
+  assert.equal(findNearestStopIndex(stops4, 693), 2);
+  assert.equal(findNearestStopIndex(stops4, 878), 3);
+
+  // 4-photo narrow portrait carousel (W=280, 2 cards fit inside cw=598, maxScroll=543)
+  // Previously pickActiveCard picked index 1 at scrollLeft=0 and jumped straight to 543 in 1 roll!
+  const portrait4 = buildCarouselStops({
+    cardOffsets: [0, 287, 574, 861],
+    maxScroll: 543,
+  });
+  assert.deepEqual(
+    portrait4.map((s) => s.left),
+    [0, 287, 543]
+  );
+  assert.equal(findNearestStopIndex(portrait4, 0), 0);
+  assert.equal(findNearestStopIndex(portrait4, 287), 1);
+  assert.equal(findNearestStopIndex(portrait4, 543), 2);
+
+  // 6-photo narrow portrait carousel (W=220, cw=598, maxScroll=757)
+  const portrait6 = buildCarouselStops({
+    cardOffsets: [0, 227, 454, 681, 908, 1135],
+    maxScroll: 757,
+  });
+  assert.deepEqual(
+    portrait6.map((s) => s.left),
+    [0, 227, 454, 681, 757]
+  );
 });
