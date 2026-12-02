@@ -4,6 +4,7 @@
 
 ![Version](https://img.shields.io/badge/version-2.2.0-1d9bf0)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![Latest Release](https://img.shields.io/github/v/release/dtotaku/x-media-wheel-switcher?label=release&color=1d9bf0)](https://github.com/dtotaku/x-media-wheel-switcher/releases/latest)
 
 [English](README.md) | **简体中文**
 
@@ -46,9 +47,9 @@ x-media-wheel-switcher/
 
 ### 方式二：Chrome / Edge 扩展插件
 
-1. 下载或克隆本仓库到本地。
+1. 前往 [Releases](https://github.com/dtotaku/x-media-wheel-switcher/releases/latest) 下载插件 `.zip` 包并解压（或克隆仓库使用 `extension/` 文件夹）。
 2. 打开 `chrome://extensions/` 或 `edge://extensions/`，开启右上角**开发者模式**。
-3. 点击**加载已解压的扩展程序**，选择仓库内的 **`extension/`** 文件夹。
+3. 点击**加载已解压的扩展程序**，选择解压后的文件夹。
 4. 刷新 `x.com`（`Ctrl + F5`），点击浏览器工具栏插件图标即可实时调整设置。
 
 ## 常用配置
