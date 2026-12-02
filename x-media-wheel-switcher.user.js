@@ -83,12 +83,13 @@
     });
   }
 
-  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|涓婁竴|鍚戝乏|鍓嶃伄/i;
-  const NEXT_LABEL_RE = /next\b|slide\s*right|涓嬩竴|鍚戝彸|娆°伄/i;
+  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|上一|向左|前の/i;
+  const NEXT_LABEL_RE = /next\b|slide\s*right|下一|向右|次の/i;
 
   const MEDIA_ITEM_SELECTOR =
     '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], a[data-engagement-action="media"], a[href*="/photo/"], a[href*="/video/"], video';
   const NAV_BTN_SELECTOR = 'button[aria-label], [role="button"][aria-label]';
+  const SUPPORTS_SCROLLEND = 'onscrollend' in window;
 
   // ==================== State ====================
   let lastPageScrollAt = 0;
@@ -104,6 +105,64 @@
   let lastPointerMissAt = 0;
   let activeRimCtx = null;
   let activeHintCtx = null;
+
+  // True gesture-ownership latch: keeps trackpad/free-spin inertia tails owned by the feed
+  const feedLatch = {
+    active: false,
+    browserScrolling: false,
+    lastWheelAt: 0,
+    lastDelta: 0,
+    dir: 0,
+  };
+
+  function markFeedWheel(normDelta, dir, now) {
+    feedLatch.active = true;
+    feedLatch.lastWheelAt = now;
+    feedLatch.lastDelta = Math.abs(normDelta);
+    feedLatch.dir = dir;
+  }
+
+  function isFeedScrollBusy(now) {
+    if (feedLatch.browserScrolling && now - lastPageScrollAt < 1200) {
+      return true;
+    }
+    if (feedLatch.active && now - feedLatch.lastWheelAt < 260) {
+      return true;
+    }
+    return now - lastPageScrollAt < CONFIG.scrollCooldownMs;
+  }
+
+  function isFeedWheelLatched(normDelta, dir, now) {
+    const absDelta = Math.abs(normDelta);
+
+    // 1. Browser compositor confirms an active scroll/inertia animation (scroll -> scrollend)
+    if (feedLatch.browserScrolling && now - lastPageScrollAt < 1200) {
+      return true;
+    }
+
+    // 2. Continuous feed wheel stream or decaying slow-inertia tail
+    if (feedLatch.active) {
+      const wheelGap = now - feedLatch.lastWheelAt;
+
+      if (wheelGap < 260 && (absDelta < 75 || feedLatch.dir === dir)) {
+        return true;
+      }
+
+      const isDecayingTail =
+        feedLatch.dir === dir &&
+        wheelGap < 750 &&
+        absDelta < 18 &&
+        absDelta <= Math.max(12, feedLatch.lastDelta * 1.15);
+      if (isDecayingTail) {
+        return true;
+      }
+
+      feedLatch.active = false;
+    }
+
+    // 3. Cooldown guard for discrete notched-mouse scrolling / browsers without scrollend
+    return now - lastPageScrollAt < CONFIG.scrollCooldownMs;
+  }
 
   const gesture = {
     dir: 0,
@@ -1110,6 +1169,9 @@
       if (window.scrollY !== lastScrollY) {
         lastScrollY = window.scrollY;
         lastPageScrollAt = Date.now();
+        if (SUPPORTS_SCROLLEND) {
+          feedLatch.browserScrolling = true;
+        }
         if (pointerRafId) {
           cancelAnimationFrame(pointerRafId);
           pointerRafId = 0;
@@ -1125,6 +1187,16 @@
     },
     { passive: true }
   );
+
+  if (SUPPORTS_SCROLLEND) {
+    window.addEventListener(
+      'scrollend',
+      () => {
+        feedLatch.browserScrolling = false;
+      },
+      { passive: true }
+    );
+  }
 
   document.addEventListener(
     'scroll',
@@ -1161,7 +1233,7 @@
       if (trackRafId || clickQueue.busy) return;
 
       const now = Date.now();
-      if (now - lastPageScrollAt < CONFIG.scrollCooldownMs) return;
+      if (isFeedScrollBusy(now)) return;
 
       const target = e.target;
       if (!CONFIG.edgeZoneOnly) {
@@ -1197,7 +1269,7 @@
             hideHint();
             return;
           }
-          if (Date.now() - lastPageScrollAt < CONFIG.scrollCooldownMs) return;
+          if (isFeedScrollBusy(Date.now())) return;
 
           const ctx = resolveMediaContext(snap.target);
           if (
@@ -1224,11 +1296,22 @@
     'wheel',
     (e) => {
       if (!CONFIG.enabled) return;
-      const ctx = resolveMediaContext(e.target);
-      if (!ctx) return;
 
       const now = Date.now();
       const isHorizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0;
+      const raw = isHorizontal ? e.deltaX : e.deltaY;
+      if (raw === 0) return;
+
+      const normDelta = normalizeDelta(raw, e.deltaMode);
+      const absDelta = Math.abs(normDelta);
+      const dir = (normDelta > 0 ? 1 : -1) * (CONFIG.invertDirection ? -1 : 1);
+
+      const ctx = resolveMediaContext(e.target);
+      if (!ctx) {
+        if (!isHorizontal) markFeedWheel(normDelta, dir, now);
+        return;
+      }
+
       let mode = null;
 
       if (ctx.type === 'lightbox' && CONFIG.enableLightboxDirectWheel) {
@@ -1239,22 +1322,18 @@
         } else if (CONFIG.enableHorizontalWheel && isHorizontal) {
           mode = 'horizontal_wheel';
         } else if (CONFIG.enablePureWheelInline) {
-          const feedIdle = now - lastPageScrollAt >= CONFIG.scrollCooldownMs;
+          const feedLatched = isFeedWheelLatched(normDelta, dir, now);
           const zoneOk = !CONFIG.edgeZoneOnly || isInEdgeZone(e.clientX, ctx.mediaBox);
-          if (feedIdle && zoneOk) {
+          if (!feedLatched && zoneOk) {
             mode = 'pure_wheel';
+          } else if (!isHorizontal) {
+            // Stay latched to the feed for the full lifetime of this scroll/inertia gesture
+            markFeedWheel(normDelta, dir, now);
           }
         }
       }
 
       if (!mode) return;
-
-      const raw = isHorizontal ? e.deltaX : e.deltaY;
-      if (raw === 0) return;
-
-      const normDelta = normalizeDelta(raw, e.deltaMode);
-      const absDelta = Math.abs(normDelta);
-      const dir = (normDelta > 0 ? 1 : -1) * (CONFIG.invertDirection ? -1 : 1);
 
       if (mode === 'pure_wheel') {
         const hasQueueInSameDir =
@@ -1271,6 +1350,7 @@
 
         if ((!hasTarget || atCarouselBoundary) && !hasQueueInSameDir) {
           if (shouldReleaseAtEdge(ctx, e.target, dir, absDelta, now)) {
+            markFeedWheel(normDelta, dir, now);
             return;
           }
           e.preventDefault();
@@ -1279,6 +1359,7 @@
         }
       }
 
+      feedLatch.active = false;
       e.preventDefault();
       e.stopPropagation();
 

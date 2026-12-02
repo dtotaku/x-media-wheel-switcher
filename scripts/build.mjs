@@ -10,6 +10,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 const version = pkg.version;
 const coreSource = fs.readFileSync(path.join(ROOT, 'src/switcher.js'), 'utf8').replace(/\r\n/g, '\n');
 
+if (coreSource.includes('\uFFFD') || !coreSource.includes('上一') || !coreSource.includes('下一')) {
+  console.error('[build] UTF-8 integrity check failed on src/switcher.js');
+  process.exit(1);
+}
+
 const USERSCRIPT_HEADER = `// ==UserScript==
 // @name         X Media Wheel Switcher
 // @namespace    https://github.com/dtotaku/x-media-wheel-switcher
