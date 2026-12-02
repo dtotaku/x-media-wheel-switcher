@@ -26,20 +26,26 @@ Switch multi-image posts and photo lightboxes on **X (Twitter)** with the mouse 
 
 ```text
 x-media-wheel-switcher/
-├── README.md                        # English documentation
-├── README.zh-CN.md                  # Chinese documentation
-├── LICENSE
-├── x-media-wheel-switcher.user.js   # Tampermonkey / Violentmonkey userscript
-└── extension/                       # Chrome / Edge Extension (Manifest V3)
-    ├── manifest.json
-    ├── content.js
-    ├── popup.html
-    ├── popup.js
-    └── icons/
-        ├── icon16.png
-        ├── icon48.png
-        └── icon128.png
+├── package.json                     # Single source of truth for version & build scripts
+├── src/
+│   └── switcher.js                  # Single source of truth for core logic
+├── scripts/
+│   └── build.mjs                    # Generates userscript + extension & syncs versions
+├── x-media-wheel-switcher.user.js   # Generated Tampermonkey / Violentmonkey userscript
+├── extension/                       # Chrome / Edge Extension (Manifest V3)
+│   ├── manifest.json
+│   ├── content.js                   # Generated from src/switcher.js
+│   ├── popup.html
+│   ├── popup.js
+│   └── icons/
+├── docs/
+│   └── demo.gif
+├── README.md
+├── README.zh-CN.md
+└── LICENSE
 ```
+
+> Edit `src/switcher.js` or `package.json`, then run `npm run build` to regenerate outputs (`npm run check` runs in CI to guarantee zero drift).
 
 ## Installation
 

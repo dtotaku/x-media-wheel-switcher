@@ -26,20 +26,26 @@
 
 ```text
 x-media-wheel-switcher/
-├── README.md                        # 英文说明文档
-├── README.zh-CN.md                  # 简体中文说明文档
-├── LICENSE
-├── x-media-wheel-switcher.user.js   # 油猴脚本
-└── extension/                       # Chrome / Edge 扩展目录（Manifest V3）
-    ├── manifest.json
-    ├── content.js
-    ├── popup.html
-    ├── popup.js
-    └── icons/
-        ├── icon16.png
-        ├── icon48.png
-        └── icon128.png
+├── package.json                     # 版本号唯一源与构建命令
+├── src/
+│   └── switcher.js                  # 核心逻辑唯一源文件
+├── scripts/
+│   └── build.mjs                    # 自动生成油猴/扩展产物并同步版本号
+├── x-media-wheel-switcher.user.js   # 自动生成的油猴脚本
+├── extension/                       # Chrome / Edge 扩展目录（Manifest V3）
+│   ├── manifest.json
+│   ├── content.js                   # 由 src/switcher.js 自动生成
+│   ├── popup.html
+│   ├── popup.js
+│   └── icons/
+├── docs/
+│   └── demo.gif
+├── README.md
+├── README.zh-CN.md
+└── LICENSE
 ```
+
+> 开发修改只需编辑 `src/switcher.js` 或 `package.json`，执行 `npm run build` 即可同步生成全部产物（CI 会自动跑 `npm run check` 校验一致性）。
 
 ## 安装方式
 

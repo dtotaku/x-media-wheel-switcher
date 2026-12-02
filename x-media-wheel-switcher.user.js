@@ -16,27 +16,26 @@
 // @grant        none
 // ==/UserScript==
 
+// Generated from src/switcher.js via `npm run build` — do not edit directly.
 (() => {
   'use strict';
 
   // ==================== Configuration ====================
   const CONFIG = {
+    enabled: true,
     enableLightboxDirectWheel: true, // Direct wheel switching inside photo lightbox modals
     enablePureWheelInline: true,     // Pure mouse wheel switching on inline timeline carousels
     enableShiftWheel: true,          // Shift + wheel override (ignores feed momentum lock)
     enableHorizontalWheel: true,     // Trackpad horizontal swipe / tilt-wheel support
 
-    // Zero-obstruction visual indicator style:
-    // 'rim'    -> 2px blue border hugging the active photo card
-    // 'arrows' -> Glow rings around X's native prev/next arrow buttons
-    // 'none'   -> No visual indicator
+    // Zero-obstruction visual indicator style: 'rim' | 'arrows' | 'none'
     hintStyle: 'rim',
 
     edgeZoneOnly: false,             // false = full card; true = only left/right edge zones
     edgeZoneRatio: 0.25,
 
     // Edge release behavior at the first/last photo of an inline carousel
-    edgeReleaseRolls: 2,             // Number of boundary scrolls required to release back to the feed
+    edgeReleaseRolls: 2,             // Boundary scrolls required to release back to the feed
     edgeGateTimeoutMs: 2000,         // Max window (ms) between consecutive boundary scrolls
 
     // Smooth-wheel / trackpad sensitivity curve
@@ -47,8 +46,45 @@
     invertDirection: false,          // Set true to invert scroll direction (default: down = next)
   };
 
-  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|上一|向左|前の/i;
-  const NEXT_LABEL_RE = /next\b|slide\s*right|下一|向右|次の/i;
+  const SYNC_KEYS = [
+    'enabled',
+    'hintStyle',
+    'edgeReleaseRolls',
+    'edgeZoneOnly',
+    'invertDirection',
+    'smoothExtraDelta',
+  ];
+
+  function applyStorageValues(items) {
+    if (!items) return;
+    for (const key of SYNC_KEYS) {
+      if (items[key] !== undefined) {
+        CONFIG[key] = items[key];
+      }
+    }
+    if (!CONFIG.enabled || CONFIG.hintStyle === 'none') {
+      hideHint();
+    }
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.sync) {
+    chrome.storage.sync.get(SYNC_KEYS, (items) => {
+      if (!chrome.runtime?.lastError) {
+        applyStorageValues(items);
+      }
+    });
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'sync') return;
+      const patch = {};
+      for (const key of SYNC_KEYS) {
+        if (changes[key]) patch[key] = changes[key].newValue;
+      }
+      applyStorageValues(patch);
+    });
+  }
+
+  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|涓婁竴|鍚戝乏|鍓嶃伄/i;
+  const NEXT_LABEL_RE = /next\b|slide\s*right|涓嬩竴|鍚戝彸|娆°伄/i;
 
   const MEDIA_ITEM_SELECTOR =
     '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], a[data-engagement-action="media"], a[href*="/photo/"], a[href*="/video/"], video';
@@ -503,7 +539,7 @@
   }
 
   function showHint(ctx, target, pulseDir = 0) {
-    if (CONFIG.hintStyle === 'none' || !ctx || ctx.type !== 'inline') return;
+    if (!CONFIG.enabled || CONFIG.hintStyle === 'none' || !ctx || ctx.type !== 'inline') return;
     activeHintCtx = ctx;
 
     if (CONFIG.hintStyle === 'rim') {
@@ -1094,6 +1130,7 @@
     'scroll',
     (e) => {
       if (
+        !CONFIG.enabled ||
         CONFIG.hintStyle !== 'rim' ||
         !activeRimCtx ||
         !activeRimCtx.root ||
@@ -1108,7 +1145,7 @@
       if (!scrollSyncRafId) {
         scrollSyncRafId = requestAnimationFrame(() => {
           scrollSyncRafId = 0;
-          if (!activeRimCtx || !activeRimCtx.root?.isConnected) return;
+          if (!CONFIG.enabled || !activeRimCtx || !activeRimCtx.root?.isConnected) return;
           const active = pickActiveCard(activeRimCtx, null);
           if (active) renderRimOnCard(active.card, activeRimCtx.root, 0);
         });
@@ -1120,7 +1157,7 @@
   window.addEventListener(
     'pointermove',
     (e) => {
-      if (!CONFIG.enablePureWheelInline || CONFIG.hintStyle === 'none') return;
+      if (!CONFIG.enabled || !CONFIG.enablePureWheelInline || CONFIG.hintStyle === 'none') return;
       if (trackRafId || clickQueue.busy) return;
 
       const now = Date.now();
@@ -1155,7 +1192,7 @@
           pointerRafId = 0;
           const snap = pendingPointer;
           pendingPointer = null;
-          if (!snap || trackRafId || clickQueue.busy) return;
+          if (!CONFIG.enabled || !snap || trackRafId || clickQueue.busy) return;
           if (!(snap.target instanceof Element) || !snap.target.isConnected) {
             hideHint();
             return;
@@ -1186,6 +1223,7 @@
   window.addEventListener(
     'wheel',
     (e) => {
+      if (!CONFIG.enabled) return;
       const ctx = resolveMediaContext(e.target);
       if (!ctx) return;
 

@@ -1,3 +1,4 @@
+// Generated from src/switcher.js via `npm run build` — do not edit directly.
 (() => {
   'use strict';
 
@@ -48,7 +49,7 @@
     }
   }
 
-  if (typeof chrome !== 'undefined' && chrome.storage?.sync) {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.storage?.sync) {
     chrome.storage.sync.get(SYNC_KEYS, (items) => {
       if (!chrome.runtime?.lastError) {
         applyStorageValues(items);
@@ -64,8 +65,8 @@
     });
   }
 
-  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|上一|向左|前の/i;
-  const NEXT_LABEL_RE = /next\b|slide\s*right|下一|向右|次の/i;
+  const PREV_LABEL_RE = /previous|prev\b|slide\s*left|涓婁竴|鍚戝乏|鍓嶃伄/i;
+  const NEXT_LABEL_RE = /next\b|slide\s*right|涓嬩竴|鍚戝彸|娆°伄/i;
 
   const MEDIA_ITEM_SELECTOR =
     '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], a[data-engagement-action="media"], a[href*="/photo/"], a[href*="/video/"], video';

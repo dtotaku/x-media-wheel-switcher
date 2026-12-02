@@ -1,0 +1,11 @@
+{
+  "name": "x-media-wheel-switcher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Switch multi-image posts and photo lightboxes on X (Twitter) with the mouse wheel.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/build.mjs --check"
+  }
+}
